@@ -154,6 +154,22 @@ def read_documents():
     return result
 
 
+def read_governance(filenames: list[str]) -> dict[str, dict]:
+    """These documents' approval, retirement and review date as Postgres holds them now, by filename: one query.
+
+    answer_question calls it for every question. A filename with no row is left out; the caller decides what that
+    means (unapproved).
+    """
+    session = Session()
+    try:
+        rows = (session.query(Document.filename, Document.approved, Document.retired, Document.review_date)
+                .filter(Document.filename.in_(filenames)).all())
+        return {filename: {"approved": approved, "retired": retired, "review_date": review_date}
+                for filename, approved, retired, review_date in rows}
+    finally:
+        session.close()
+
+
 def set_approved(filename, approved):
     session = Session()
     doc = session.query(Document).filter(Document.filename == filename).first()
@@ -164,14 +180,55 @@ def set_approved(filename, approved):
     return doc is not None
 
 
-def set_retired(filename, retired):
+def retire_document(filename: str) -> bool:
+    """Mark a document retired; False if there is no such document. Its row, text and stored vectors stay.
+
+    The only way back is reinstate_document, which also resets the approval: a document returns unapproved.
+    """
     session = Session()
-    doc = session.query(Document).filter(Document.filename == filename).first()
-    if doc:
-        doc.retired = retired
+    try:
+        doc = session.query(Document).filter(Document.filename == filename).first()
+        if doc:
+            doc.retired = True
+            session.commit()
+        return doc is not None
+    finally:
+        session.close()
+
+
+def read_document(filename: str) -> dict | None:
+    """One document's id, filename, retirement and stored text, or None if there is no such document."""
+    session = Session()
+    try:
+        r = session.query(Document).filter(Document.filename == filename).first()
+        if r is None:
+            return None
+        return {"id": r.id, "filename": r.filename, "retired": r.retired, "content": r.content}
+    finally:
+        session.close()
+
+
+def reinstate_document(document_id: int, chunks: list[dict]) -> int:
+    """Make a retired document active again, unapproved, storing any of its chunks' vectors not yet stored.
+
+    Unapproved, because a document coming back needs a fresh approval (design principle 6). `chunks` are its
+    document_chunks rows (pipeline.chunk_rows); one already stored for its model is left as it is. Returns how
+    many rows it stored. One transaction: if anything fails, closing the session without a commit undoes it all.
+    """
+    session = Session()
+    try:
+        doc = session.query(Document).filter(Document.id == document_id).one()
+        doc.retired = False
+        doc.approved = False
+        stored = {(chunk_id, model) for chunk_id, model in session.query(
+            DocumentChunk.chunk_id, DocumentChunk.embedding_model).filter(DocumentChunk.document_id == document_id)}
+        missing = [chunk for chunk in chunks if (chunk["chunk_id"], chunk["embedding_model"]) not in stored]
+        now = datetime.now(timezone.utc)
+        session.add_all([DocumentChunk(document_id=document_id, created_at=now, **chunk) for chunk in missing])
         session.commit()
-    session.close()
-    return doc is not None
+        return len(missing)
+    finally:
+        session.close()
 
 
 def is_unique_violation(error: IntegrityError, table: str) -> bool:

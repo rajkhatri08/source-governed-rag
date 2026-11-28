@@ -9,8 +9,10 @@ For each one: accepted or rejected with the message, pages, chunks now and befor
 dropped, the page breaks joined, the hyphenated words rejoined, and the seconds (wall and CPU) to
 extract, embed and index it.
 Then each accepted PDF's questions go through answer_question, as /query would, on an index holding
-only that PDF. It is unapproved, so every answer is BRONZE: only the facts are scored. The same
-questions are also retrieved, without the model, from the chunks extraction gave before P0.3b.
+only that PDF. It has no row in the eval database, so the governance read counts it as unapproved
+(fail closed) and logs an error for each of its chunks an answer uses: every answer is BRONZE, and
+only the facts are scored. The same questions are also retrieved, without the model, from the
+chunks extraction gave before P0.3b.
 Model answers go through the eval's cache; audit rows go to the eval database, as in run_eval.
 The upload limits apply as on the server: MAX_UPLOAD_CHUNKS=2000 measures longer documents too.
 Writes evals/results/<date>-pdf-robustness.json (or -pdf-extraction.json with --extract-only).
@@ -74,10 +76,9 @@ def extraction(path: Path) -> tuple[dict, list[str], list[str]]:
 
 
 def build_index(path: Path, chunks: list[str], vectors: list[list[float]]):
-    """A fresh index holding only this PDF, unapproved, as an upload would be."""
+    """A fresh index holding only this PDF. It has no row in the eval database, so answers count it as unapproved."""
     collection = new_index()  # drops the previous PDF's
-    doc = {"filename": path.name, "approved": False, **FIELDS}
-    index_document(collection, doc, chunks, vectors)
+    index_document(collection, path.name, chunks, vectors)
     return collection
 
 

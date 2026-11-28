@@ -17,10 +17,13 @@ from sqlalchemy.exc import OperationalError
 
 from govern import is_expired
 from db import (DuplicateDocument, database_reachable, delete_document, document_exists, insert_document,
-                read_documents, read_documents_to_index, read_log_db, set_approved, set_retired)
+                read_document, read_documents, read_documents_to_index, read_log_db, reinstate_document,
+                retire_document, set_approved)
 from generate import new_client
-from pipeline import ModelUnavailable, answer_question, chunk_rows, index_document, index_documents
-from retrieve import embed, new_index
+from ingest import chunk_document
+from pipeline import (ModelUnavailable, answer_question, chunk_rows, index_document, index_documents,
+                      stored_embeddings)
+from retrieve import embed, new_index, remove_from_index
 from upload import MAX_UPLOAD_BYTES, UploadRejected, prepare_upload
 
 load_dotenv()
@@ -31,7 +34,9 @@ logger = logging.getLogger(__name__)
 
 STARTUP_RETRY_WAITS = [1, 2, 4, 8]  # seconds between attempts: Neon's free compute takes a moment to wake
 INDEXING_FAILED = "indexing the document failed, so nothing was saved; please try again"
-# One upload at a time: two large PDFs parsed and embedded at once could exhaust a 512 MB server.
+REINSTATE_FAILED = "reinstating the document failed, so nothing was changed; please try again"
+# One document indexed at a time, by an upload or a reinstate: two large PDFs parsed and embedded at once could
+# exhaust a 512 MB server.
 UPLOAD_LOCK = threading.Lock()
 
 
@@ -164,13 +169,11 @@ def upload(
     """Check everything, embed, then one insert, then index. A failed upload leaves nothing behind.
 
     A plain `def`, not `async def`: FastAPI runs it in a worker thread, so parsing and embedding a
-    large PDF don't hold up other requests. Nothing is written to disk. One upload at a time: another
-    one arriving meanwhile is refused with 503.
+    large PDF don't hold up other requests. Nothing is written to disk. One document is indexed at a
+    time: an upload or a reinstate arriving meanwhile is refused with 503.
     """
     if not UPLOAD_LOCK.acquire(blocking=False):
-        raise HTTPException(status_code=503,
-                            detail="another upload is being indexed; please try again in a few minutes",
-                            headers={"Retry-After": "60"})
+        raise indexing_busy()
     started = time.perf_counter()
     try:
         data = file.file.read(MAX_UPLOAD_BYTES + 1)  # one byte over the limit is enough to know it's too big
@@ -184,6 +187,12 @@ def upload(
     logger.info(f"upload stored {result['filename']}: {result['chunks']} chunks in "
                 f"{time.perf_counter() - started:.1f} s; peak memory {peak_memory_mb():.0f} MB")
     return result
+
+
+def indexing_busy() -> HTTPException:
+    """The 503 for a request that would index a document while an upload or a reinstate holds UPLOAD_LOCK."""
+    return HTTPException(status_code=503, detail="another document is being indexed; please try again in a few minutes",
+                         headers={"Retry-After": "60"})
 
 
 def already_exists(filename: str) -> HTTPException:
@@ -219,10 +228,8 @@ def process_upload(state: State, raw_name: str | None, data: bytes, *, owner: st
     except DuplicateDocument:
         raise already_exists(prepared.filename)
 
-    doc = {"filename": prepared.filename, "owner": prepared.owner, "version": prepared.version,
-           "approved": False, "review_date": prepared.review_date}
     try:
-        index_document(state.collection, doc, prepared.chunks, embeddings)
+        index_document(state.collection, prepared.filename, prepared.chunks, embeddings)
     except Exception:
         # Whatever failed, the upload must not half-exist: remove the row (its chunks go with it), then report it.
         logger.exception(f"indexing the upload {prepared.filename} failed; removing its row")
@@ -250,11 +257,73 @@ def unapprove(filename: str):
 
 
 @app.post("/documents/{filename}/retire")
-def retire(filename: str):
-    found = set_retired(filename, True)
-    if not found:
+def retire(filename: str, request: Request):
+    """Postgres first, then the document's chunks leave the index: it stops answering from the next question.
+
+    In that order because each question's governance read drops a retired document's chunks anyway: if removing
+    them failed, answers would still be right, and retiring again is safe. Deleting them matters all the same: left
+    in the index, they would still take places in a question's top 5.
+    """
+    if not retire_document(filename):
         raise HTTPException(status_code=404, detail="document not found")
+    state = request.app.state
+    removed = remove_from_index(state.collection, filename)
+    state.indexed_documents.discard(filename)
+    # One that failed to index at startup is no longer expected in the index, so /health stops reporting it
+    state.failed_documents = [failure for failure in state.failed_documents if failure["filename"] != filename]
+    logger.info(f"retired {filename!r}: {removed} chunks removed from the index")
     return {"filename": filename, "retired": True}
+
+
+@app.post("/documents/{filename}/reinstate")
+def reinstate(filename: str, request: Request):
+    """Bring a retired document back into the index, unapproved: it needs a fresh approval (design principle 6).
+
+    A plain `def`, like /upload, and for the same reason: a document whose vectors were never stored is embedded
+    again, which can take minutes on the free server. It holds UPLOAD_LOCK meanwhile.
+    """
+    if not UPLOAD_LOCK.acquire(blocking=False):
+        raise indexing_busy()
+    try:
+        return process_reinstate(request.app.state, filename)
+    finally:
+        UPLOAD_LOCK.release()
+
+
+def process_reinstate(state: State, filename: str) -> dict:
+    """Check, index the stored text, then one transaction: active and unapproved. A failure changes nothing.
+
+    Indexed first, committed second, the reverse of an upload: until the commit the row still says retired, so a
+    question asked meanwhile drops these chunks (pipeline.governed_chunks), and a failed commit is undone exactly by
+    taking them out of the index again.
+    """
+    started = time.perf_counter()
+    doc = read_document(filename)
+    if doc is None:
+        raise HTTPException(status_code=404, detail="document not found")
+    if doc["retired"] is not True:
+        # Reinstating an active document would silently revoke its approval
+        raise HTTPException(status_code=409, detail="document is not retired")
+    if not doc["content"]:
+        raise HTTPException(status_code=409, detail="document has no stored text, so it can't be reinstated")
+
+    chunks = chunk_document(doc["content"])
+    try:
+        embeddings = stored_embeddings(doc, chunks)
+        if embeddings is None:
+            logger.info(f"embedding {filename!r} again: no stored vectors match its chunks")
+            embeddings = embed(chunks)
+        index_document(state.collection, filename, chunks, embeddings)
+        stored = reinstate_document(doc["id"], chunk_rows(filename, chunks, embeddings))
+    except Exception:
+        # Whatever failed, the document must stay as it was: retired, and out of the index.
+        logger.exception(f"reinstating {filename!r} failed; taking its chunks out of the index again")
+        remove_from_index(state.collection, filename)
+        raise HTTPException(status_code=500, detail=REINSTATE_FAILED)
+    state.indexed_documents.add(filename)
+    logger.info(f"reinstated {filename!r}, unapproved: {len(chunks)} chunks indexed in "
+                f"{time.perf_counter() - started:.1f} s, {stored} vectors stored")
+    return {"filename": filename, "retired": False, "approved": False, "chunks": len(chunks)}
 
 
 @app.get("/audit")

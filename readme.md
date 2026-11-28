@@ -49,11 +49,12 @@ FastAPI (Render)
 1. Question validated (400 on empty input)
 2. Retrieve top 5 chunks from ChromaDB
 3. **Filter to chunks below distance 1.2** — one filter, applied before both generation and governance
-4. Build warnings from the surviving chunks' metadata: one per source and problem, in the order retrieved
-5. Generate an answer from those chunks only. The prompt tells the model to reply `NO_ANSWER_IN_CONTEXT` if the context does not contain the answer; a reply holding that token anywhere, or holding no text, is a refusal, and the user sees a fixed sentence instead
-6. Classify GOLD / SILVER / BRONZE
-7. Write an audit row to Postgres: the question, the answer, tier, reason and warnings, and every chunk the answer was drawn from, with its id, source document, content hash and distance
-8. Return answer, tier, reason, whether it was a refusal, warnings, sources, distances, and how many milliseconds retrieval, generation and the audit write took
+4. **Read the governance of those chunks' documents from Postgres**, in one query: approval, retirement and review date, as they stand at that moment. The index holds none of it. A chunk of a retired document is dropped (retiring removes a document's chunks from the index, so this is a safety net); a chunk whose document has no row counts as unapproved
+5. Build warnings from that governance: one per source and problem, in the order retrieved
+6. Generate an answer from those chunks only. The prompt tells the model to reply `NO_ANSWER_IN_CONTEXT` if the context does not contain the answer; a reply holding that token anywhere, or holding no text, is a refusal, and the user sees a fixed sentence instead
+7. Classify GOLD / SILVER / BRONZE
+8. Write an audit row to Postgres: the question, the answer, tier, reason and warnings, and every chunk the answer was drawn from, with its id, source document, content hash and distance, and the approval and review date its document had
+9. Return answer, tier, reason, whether it was a refusal, warnings, sources, distances, and how many milliseconds retrieval, the governance read, generation and the audit write took
 
 A chunk's id is `{filename}::{position}::{first 12 characters of the SHA-256 of its text}`. It comes from the chunk itself, so the same text gets the same id after every restart, and the hash in an audit row shows exactly which text an answer used.
 
@@ -66,7 +67,7 @@ A chunk's id is `{filename}::{position}::{first 12 characters of the SHA-256 of 
 | `retrieve.py` | The one embedding model; build the vector index, embed, search, add to a live index; content-derived chunk ids |
 | `generate.py` | Prompt construction, the Gemini client (with a timeout) and the model call |
 | `govern.py` | The refusal check, approval and review-date checks (fail closed), warnings and tier classification |
-| `db.py` | SQLAlchemy models, audit log, document metadata |
+| `db.py` | SQLAlchemy models, audit log, documents and their governance (read for every question), retire and reinstate |
 | `api.py` | FastAPI endpoints |
 | `pipeline.py` | The question-answering pipeline, shared by the API and the evaluation |
 | `evals/` | Evaluation v2: 48 pre-registered questions, the harness and its scoring; the PDF test set and its measurement |
@@ -126,6 +127,8 @@ The concrete case: the question *"how quickly must AI-related data requests be a
 
 **Expired downgrades to SILVER, unapproved to BRONZE.** This is a deliberate distinction. An expired document was approved once and may still be broadly correct; it needs review, not rejection. An unapproved draft never carried authority at all.
 
+**The rules read governance from Postgres, for every question.** The vector index records only which document and which chunk each vector belongs to. After the relevance filter, one query reads the approval, retirement and review date of the documents the remaining chunks come from; that state decides the warnings and the tier, and the audit row records it beside each chunk. An approval or a revocation therefore counts from the next question, with no restart. A copy of the governance state inside the index would be a second copy that can drift from the first, and a stale copy fails open: a revoked document keeps its old approval. The read costs one database round trip per question: a median of 2 ms against a local Postgres, measured on the 48 evaluation questions, more over the network to the hosted database.
+
 ---
 
 ## Document upload
@@ -160,11 +163,11 @@ A name that is already taken is refused next, before minutes of embedding are sp
 
 ## Retirement, not deletion
 
-A document can be retired, which removes it from the index so it can no longer answer questions, while leaving the row and the file in place.
+A document can be retired. Its row is marked retired first, then its chunks are deleted from the index, so it stops answering from the next question. Its row, its text and its chunks' vectors stay in Postgres.
 
 Hard-deleting would break the audit trail. Entries in `audit_log` name their sources; delete the document and past entries reference something that no longer exists, with no way to know what it said. For a system whose premise is defensibility, destroying the record is the wrong default.
 
-Retirement takes effect on restart, and is currently one-way — there is no reinstate endpoint.
+A retired document can be reinstated. It is indexed again from its stored text, with its stored vectors (or embedded again if they were never stored, which then stores them), and it comes back **unapproved**, like an upload: a document returning from retirement needs a fresh approval before it can give a GOLD answer. A document whose text was never stored can't be reinstated.
 
 ---
 
@@ -257,22 +260,23 @@ The frontend is a separate repository: [compliance-dashboard](https://github.com
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/health` | Always HTTP 200: `status` (`ok` or `degraded`), whether the database answers, documents and chunks indexed, and the documents that failed to index at startup, each with a reason |
-| POST | `/query` | Ask a question; returns answer, tier, reason, `refused` (true when there is no answer), warnings, sources, distances and `timings_ms` (retrieval, generation, audit write, total) |
+| POST | `/query` | Ask a question; returns answer, tier, reason, `refused` (true when there is no answer), warnings, sources, distances and `timings_ms` (retrieval, governance read, generation, audit write, total) |
 | GET | `/documents` | Document inventory with computed expiry status |
 | POST | `/upload` | Upload a `.txt` or `.pdf` (at most 10 MB, 300 pages and 300 chunks, or 100 chunks on the live server); stored in Postgres with its vectors, indexed immediately, unapproved by default |
 | POST | `/documents/{filename}/approve` | Approve a document |
 | POST | `/documents/{filename}/unapprove` | Revoke approval |
-| POST | `/documents/{filename}/retire` | Retire a document: removed from the index, kept in the audit trail |
+| POST | `/documents/{filename}/retire` | Retire a document: its chunks leave the index at once; its row, text and vectors are kept |
+| POST | `/documents/{filename}/reinstate` | Reinstate a retired document: indexed again from its stored text, unapproved |
 | GET | `/audit` | Full audit log, newest first: each row's answer and the exact chunks it used |
 
 Errors, each with a plain message in `detail`:
 - `400` on an empty question, or an upload's name, owner, version or review date
 - `404` on an unknown document
-- `409` on a duplicate filename
+- `409` on a duplicate filename, or on reinstating a document that isn't retired or whose text was never stored
 - `413` on an upload over 10 MB, a PDF over 300 pages, or a text over the chunk limit
 - `422` on an upload with no extractable text, a password-protected or unreadable PDF, or a .txt that isn't UTF-8
-- `500` if indexing an upload fails (nothing is saved), and `{"detail": "internal error"}` for any other unexpected failure on any route; the details go to the server log, never to the client
-- `503` when the model is unavailable (Gemini answers 408, 429, 500, 502, 503 or 504, times out after a minute, or can't be reached), or while another upload is being indexed
+- `500` if indexing an upload or a reinstated document fails (nothing is saved or changed), and `{"detail": "internal error"}` for any other unexpected failure on any route, a database that can't be read included; the details go to the server log, never to the client
+- `503` when the model is unavailable (Gemini answers 408, 429, 500, 502, 503 or 504, times out after a minute, or can't be reached), or while another document is being indexed (an upload or a reinstate)
 
 Every error response, the 500s included, carries the CORS headers, so the dashboard can show it.
 
@@ -282,15 +286,13 @@ Every error response, the 500s included, carries the CORS headers, so the dashbo
 
 These are real and worth stating plainly.
 
-**Governance changes require a restart to affect retrieval.** Uploaded documents are indexed immediately and searchable straight away. But approving, revoking or retiring a document writes to Postgres without updating the chunk metadata already held in the index, so the change does not affect answers until the service restarts. Making it immediate would need chunk ids tracked per document so the affected entries could be updated or deleted in place.
-
-**Retirement is one-way.** There is no reinstate endpoint. A retired document can only be brought back by editing the database directly.
+**Governance is read once per question, not in one transaction with the answer.** It is read after retrieval, before the model is asked. A change committed while the model is answering is judged by the state read before it; the audit row records that state beside each chunk, so which one was used is always on record. If Postgres can't be read, the question fails with a 500 before the model is asked. Retiring and reinstating change Postgres and the index in two steps: if the second fails, or two reviewers change one document at the same moment, the index can disagree with Postgres until the next restart rebuilds it. Answers stay governed meanwhile, because a retired document's chunks are dropped at read time and a document without a row counts as unapproved; at worst an active document is missing from the index.
 
 **Only the extracted text is kept, not the uploaded file.** The original PDF is never stored. An improvement to PDF cleaning can't be applied to documents uploaded before it, because their raw text is gone. The seed documents can be re-extracted from `documents/`.
 
 **The index is rebuilt in memory on every start, and nothing limits its total size.** Each start reads every chunk's stored vector from Postgres and adds it to an in-memory ChromaDB collection: 0.6 seconds for 736 chunks, where embedding them again took 53 seconds. But the collection lives in the server's 512 MB, and each upload adds to it. A persistent vector store (for example pgvector) is the scale fix.
 
-**Uploads are slow on the free server.** Embedding takes about 0.2 CPU-seconds per chunk on a laptop. On Render's free instance, a 16-page PDF of 71 chunks took 3 minutes 34 seconds from upload to searchable, about 3 seconds per chunk (timed 22 Nov). The live server therefore limits uploads to 100 chunks, about 5 minutes; a longer document is refused within seconds and must be split into smaller files.
+**Uploads are slow on the free server.** Embedding takes about 0.2 CPU-seconds per chunk on a laptop. On Render's free instance, a 16-page PDF of 71 chunks took 3 minutes 34 seconds from upload to searchable, about 3 seconds per chunk (timed 22 Nov). The live server therefore limits uploads to 100 chunks, about 5 minutes; a longer document is refused within seconds and must be split into smaller files. Reinstating a retired document whose vectors were never stored embeds it again, just as slowly; one at a time, like uploads.
 
 **Tables come through as lines.** pypdf reads a table row by row, and rows are packed into chunks with their neighbours, so a question answered by one row competes with prose on the same topic.
 
@@ -304,7 +306,7 @@ These are real and worth stating plainly.
 
 **The model can ignore the refusal instruction.** A refusal is recognised by the token the prompt asks for (`NO_ANSWER_IN_CONTEXT`). A model that answers a question its sources don't cover, or refuses in its own words without the token, isn't caught: its reply is shown as an answer and tiered by its sources. In the P0.4 evaluation, each of the model's 14 refusals was the bare token and no answer refused in words ([docs/eval/p0.4.md](docs/eval/p0.4.md)), but that is 41 replies from one model version. A reply that mixes a partial answer with the token is refused, by design.
 
-**Tests check logic, not answers.** The unit tests cover the tier rules and their order, the refusal check, the chunker, PDF cleaning, every upload check, chunk ids, the audit row, the mapping of model failures to 503 (through the real Gemini SDK on a simulated network) and the CORS headers on error responses. The database tests run against a real Postgres built by the migrations: storing an upload with its vectors, a duplicate refused by the database's own unique constraint, the clean-up after a failed index, the approve, revoke and retire endpoints, and a question's audit row. CI runs them all on every push. Whether an answer is right is the evaluation's job, not the tests'. Still untested: two uploads of one name racing each other (the test reproduces the second insert, not the race), the startup handler as a whole (its parts are tested separately), and the dashboard's behaviour (CI only lints and builds it).
+**Tests check logic, not answers.** The unit tests cover the tier rules and their order, the refusal check, the chunker, PDF cleaning, every upload check, chunk ids, the audit row, the mapping of model failures to 503 (through the real Gemini SDK on a simulated network) and the CORS headers on error responses. The database tests run against a real Postgres built by the migrations: storing an upload with its vectors, a duplicate refused by the database's own unique constraint, the clean-up after a failed index, the approve, revoke, retire and reinstate endpoints, a question's audit row, and an approval, a revocation, a retirement and a reinstatement each changing the next answer on the same index, with no restart. CI runs them all on every push. Whether an answer is right is the evaluation's job, not the tests'. Still untested: two uploads of one name racing each other (the test reproduces the second insert, not the race), the startup handler as a whole (its parts are tested separately), and the dashboard's behaviour (CI only lints and builds it).
 
 **Heading detection is pattern-based.** The chunker recognises two kinds of heading: a line that is exactly `Art. N GDPR` (a long article is then split at its numbered paragraphs, `1.`, `2.` …) and a line starting `Section N.`. A document structured any other way — "Article 5", "§ 3", "1.1" — gets the fallback: lines packed into chunks of up to 1,000 characters. It splits only between lines, so in a hard-wrapped text file a chunk can end mid-paragraph, and a single line over 1,500 characters is cut into 1,000-character pieces overlapping by 50, wherever the cuts fall.
 

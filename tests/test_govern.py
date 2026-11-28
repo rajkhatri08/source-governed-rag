@@ -3,8 +3,7 @@ from datetime import date
 import pytest
 
 from generate import PROMPT_TEMPLATE
-from govern import (RELEVANCE_CUTOFF, REFUSAL_SENTINEL, classify, is_approved, is_expired, is_refusal,
-                    source_warnings)
+from govern import REFUSAL_SENTINEL, classify, is_approved, is_expired, is_refusal, source_warnings
 
 TODAY = date(2026, 11, 18)
 GDPR = {"source": "gdpr_ch3.txt", "approved": True, "review_date": "2027-05-25"}
@@ -56,28 +55,28 @@ def test_only_exactly_true_is_approved(meta):
 
 @pytest.mark.parametrize("meta", [{**GDPR, "approved": None}, {"source": "gdpr_ch3.txt", "review_date": "2027-05-25"}])
 def test_a_source_with_unknown_approval_makes_the_answer_bronze(meta):
-    assert classify([meta], [0.8], "Within 72 hours.", TODAY) == ("BRONZE", "source not approved: gdpr_ch3.txt")
+    assert classify([meta], "Within 72 hours.", TODAY) == ("BRONZE", "source not approved: gdpr_ch3.txt")
 
 
 @pytest.mark.parametrize("review_date", UNREADABLE_DATES)
 def test_a_source_without_a_valid_review_date_is_silver_and_the_reason_says_why(review_date):
-    tier, reason = classify([{**GDPR, "review_date": review_date}], [0.8], "Within 72 hours.", TODAY)
+    tier, reason = classify([{**GDPR, "review_date": review_date}], "Within 72 hours.", TODAY)
     assert tier == "SILVER"
     assert reason == "source has no valid review date, so it counts as past review: gdpr_ch3.txt"
 
 
 def test_a_source_past_its_review_date_is_silver():
-    assert classify([RETENTION], [0.9], "Within 30 days.", TODAY) == (
+    assert classify([RETENTION], "Within 30 days.", TODAY) == (
         "SILVER", "source past review date: retention_policy_v1.txt")
 
 
 def test_an_approved_current_source_is_gold():
-    assert classify([GDPR], [0.8], "Within 72 hours.", TODAY) == (
+    assert classify([GDPR], "Within 72 hours.", TODAY) == (
         "GOLD", "answered from an approved, current source")
 
 
 def test_a_refusal_is_bronze():
-    assert classify([GDPR], [0.8], "NO_ANSWER_IN_CONTEXT", TODAY) == (
+    assert classify([GDPR], "NO_ANSWER_IN_CONTEXT", TODAY) == (
         "BRONZE", "no answer found in the available sources")
 
 
@@ -85,42 +84,36 @@ def test_a_refusal_is_bronze():
 
 @pytest.mark.parametrize("source", [DRAFT, RETENTION, UNDATED])
 def test_a_refusal_comes_first_whatever_the_state_of_its_sources(source):
-    assert classify([source], [0.8], "NO_ANSWER_IN_CONTEXT", TODAY) == (
+    assert classify([source], "NO_ANSWER_IN_CONTEXT", TODAY) == (
         "BRONZE", "no answer found in the available sources")
 
 
-@pytest.mark.parametrize("metas, distances", [([], []), ([DRAFT], [1.3]), ([GDPR], [RELEVANCE_CUTOFF])])
-def test_with_no_source_under_the_cutoff_the_answer_is_bronze_never_gold(metas, distances):
-    assert classify(metas, distances, "Within 72 hours.", TODAY) == ("BRONZE", "no relevant source in the corpus")
+def test_an_answer_drawn_from_no_chunk_is_bronze_never_gold():
+    # answer_question never asks without a chunk; classify fails closed anyway
+    assert classify([], "Within 72 hours.", TODAY) == ("BRONZE", "no relevant source in the corpus")
 
 
-@pytest.mark.parametrize("metas", [[RETENTION, DRAFT], [DRAFT, RETENTION], [UNDATED, DRAFT]])
-def test_an_unapproved_source_outranks_any_review_date_problem_in_either_order(metas):
-    assert classify(metas, [0.7, 0.9], "An answer.", TODAY) == ("BRONZE", "source not approved: draft_ai_policy.txt")
+@pytest.mark.parametrize("chunks", [[RETENTION, DRAFT], [DRAFT, RETENTION], [UNDATED, DRAFT]])
+def test_an_unapproved_source_outranks_any_review_date_problem_in_either_order(chunks):
+    assert classify(chunks, "An answer.", TODAY) == ("BRONZE", "source not approved: draft_ai_policy.txt")
 
 
 def test_one_unapproved_source_makes_an_answer_from_an_approved_current_one_bronze():
-    assert classify([GDPR, DRAFT], [0.7, 0.9], "Within 72 hours.", TODAY) == (
+    assert classify([GDPR, DRAFT], "Within 72 hours.", TODAY) == (
         "BRONZE", "source not approved: draft_ai_policy.txt")
 
 
 def test_one_source_past_review_makes_an_answer_from_an_approved_current_one_silver():
-    assert classify([GDPR, RETENTION], [0.7, 0.9], "Within 72 hours.", TODAY) == (
+    assert classify([GDPR, RETENTION], "Within 72 hours.", TODAY) == (
         "SILVER", "source past review date: retention_policy_v1.txt")
 
 
 def test_of_two_review_date_problems_the_source_retrieved_first_gives_the_reason():
     # Both are SILVER; the warnings name every problem, the reason names the first source with one
-    assert classify([RETENTION, UNDATED], [0.7, 0.9], "An answer.", TODAY) == (
+    assert classify([RETENTION, UNDATED], "An answer.", TODAY) == (
         "SILVER", "source past review date: retention_policy_v1.txt")
-    assert classify([UNDATED, RETENTION], [0.7, 0.9], "An answer.", TODAY) == (
+    assert classify([UNDATED, RETENTION], "An answer.", TODAY) == (
         "SILVER", "source has no valid review date, so it counts as past review: undated_policy.txt")
-
-
-def test_a_source_at_the_cutoff_takes_no_part_in_the_tier():
-    # The filter keeps distances strictly below the cutoff: an unapproved source at exactly 1.2 can't veto
-    assert classify([GDPR, DRAFT], [0.8, RELEVANCE_CUTOFF], "Within 72 hours.", TODAY) == (
-        "GOLD", "answered from an approved, current source")
 
 
 def test_a_source_with_several_chunks_gets_each_warning_once():

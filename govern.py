@@ -26,12 +26,12 @@ def is_expired(review_date: str | None, today: date | None = None) -> bool:
     return review is None or review < today
 
 
-def is_approved(meta: dict) -> bool:
+def is_approved(chunk: dict) -> bool:
     """Approved means exactly True: False, None (a NULL in Postgres) or no value at all mean unapproved (fail closed).
 
-    `.get`, not `meta["approved"]`, so that a missing value is unapproved rather than a crash.
+    `.get`, not `chunk["approved"]`, so that a missing value is unapproved rather than a crash.
     """
-    return meta.get("approved") is True
+    return chunk.get("approved") is True
 
 
 def is_refusal(reply: str) -> bool:
@@ -43,46 +43,49 @@ def is_refusal(reply: str) -> bool:
     return not reply.strip() or REFUSAL_SENTINEL in reply
 
 
-def source_warnings(metas: list[dict], today: date | None = None) -> list[str]:
-    """One warning per source and problem, in the order the sources were retrieved."""
+def source_warnings(chunks: list[dict], today: date | None = None) -> list[str]:
+    """One warning per source and problem, in the order the sources were retrieved.
+
+    Each chunk carries its document's `source`, `approved` and `review_date` (pipeline.governed_chunks).
+    """
     warnings = []
-    for m in metas:
-        review_date = m.get("review_date")
+    for chunk in chunks:
+        review_date = chunk.get("review_date")
         if parse_review_date(review_date) is None:
-            warnings.append("no valid review date: " + m["source"])
+            warnings.append("no valid review date: " + chunk["source"])
         elif is_expired(review_date, today):
-            warnings.append("expired source: " + m["source"])
-        if not is_approved(m):
-            warnings.append("unapproved source: " + m["source"])
+            warnings.append("expired source: " + chunk["source"])
+        if not is_approved(chunk):
+            warnings.append("unapproved source: " + chunk["source"])
     # A source with several chunks in the top 5 would otherwise repeat its warnings. dict.fromkeys keeps the first
     # of each, in order; a set would drop the repeats too, but its order changes from one run to the next.
     return list(dict.fromkeys(warnings))
 
 
-def classify(metas: list[dict], distances: list[float], reply: str,
-             today: date | None = None) -> tuple[str, str]:
-    """The tier and its reason, from the ordered rules: refusal, no relevant source, approval, review date."""
+def classify(chunks: list[dict], reply: str, today: date | None = None) -> tuple[str, str]:
+    """The tier and its reason, from the ordered rules: refusal, no relevant source, approval, review date.
+
+    `chunks` are the chunks the answer was drawn from: those that passed the relevance filter, none retired, each
+    with its document's source, approval and review date (pipeline.governed_chunks). The filter isn't applied again
+    here: one filter, applied once (design principle 4).
+    """
     if is_refusal(reply):
         return "BRONZE", "no answer found in the available sources"
 
-    relevant = []
-    for meta, distance in zip(metas, distances):
-        if distance < RELEVANCE_CUTOFF:
-            relevant.append(meta)
-    # Without this, an answer with no relevant source would pass every rule below and come out GOLD (fail closed).
-    # answer_question never asks with no relevant source, but classify mustn't depend on its caller for that.
-    if not relevant:
+    # Without this, an answer drawn from no chunk would pass every rule below and come out GOLD (fail closed).
+    # answer_question never asks without a chunk, but classify mustn't depend on its caller for that.
+    if not chunks:
         return "BRONZE", NO_RELEVANT_SOURCE
 
-    for m in relevant:
-        if not is_approved(m):
-            return "BRONZE", "source not approved: " + m["source"]
+    for chunk in chunks:
+        if not is_approved(chunk):
+            return "BRONZE", "source not approved: " + chunk["source"]
 
-    for m in relevant:
-        review_date = m.get("review_date")
+    for chunk in chunks:
+        review_date = chunk.get("review_date")
         if parse_review_date(review_date) is None:
-            return "SILVER", "source has no valid review date, so it counts as past review: " + m["source"]
+            return "SILVER", "source has no valid review date, so it counts as past review: " + chunk["source"]
         if is_expired(review_date, today):
-            return "SILVER", "source past review date: " + m["source"]
+            return "SILVER", "source past review date: " + chunk["source"]
 
     return "GOLD", "answered from an approved, current source"

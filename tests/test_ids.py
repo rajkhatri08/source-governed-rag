@@ -3,9 +3,6 @@ import re
 from pipeline import chunk_ids_and_metadata
 from retrieve import content_hash, make_chunk_id
 
-DOC = {"filename": "policy.txt", "owner": "Operations", "version": "1.0",
-       "approved": True, "review_date": "2027-01-01"}
-
 
 def test_the_content_hash_is_the_sha256_of_the_text():
     # The standard SHA-256 test value: anyone can check a hash with `shasum -a 256`.
@@ -33,9 +30,8 @@ def test_the_id_names_the_file_the_position_and_the_start_of_the_content_hash():
     assert make_chunk_id("policy.txt", 2, text).endswith(content_hash(text)[:12])
 
 
-def test_each_chunk_gets_its_id_position_hash_and_the_documents_governance_fields():
-    ids, metadatas = chunk_ids_and_metadata(DOC, ["first chunk", "second chunk"])
+def test_each_chunk_gets_its_id_position_and_hash_and_nothing_about_governance():
+    """Since P1.1 approval, review date and retirement are read from Postgres for each question, not kept here."""
+    ids, metadatas = chunk_ids_and_metadata("policy.txt", ["first chunk", "second chunk"])
     assert ids == [make_chunk_id("policy.txt", 0, "first chunk"), make_chunk_id("policy.txt", 1, "second chunk")]
-    assert metadatas[1] == {"source": "policy.txt", "owner": "Operations", "version": "1.0",
-                            "approved": True, "review_date": "2027-01-01",
-                            "chunk_index": 1, "content_hash": content_hash("second chunk")}
+    assert metadatas[1] == {"source": "policy.txt", "chunk_index": 1, "content_hash": content_hash("second chunk")}

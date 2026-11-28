@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import null, text
 from sqlalchemy.exc import IntegrityError
 
 import db
@@ -106,14 +106,59 @@ def test_deleting_a_document_deletes_its_chunks_with_it(database):
 
 def test_a_retired_document_is_not_indexed_but_its_name_stays_taken(database):
     store()
-    assert db.set_retired("policy.txt", True)
+    assert db.retire_document("policy.txt")
     assert db.read_documents_to_index() == []
     assert db.document_exists("policy.txt")
 
 
+def test_governance_is_read_for_the_named_documents_only_as_postgres_holds_it_now(database):
+    store()
+    store("other.txt")
+    db.set_approved("other.txt", True)
+    assert db.read_governance(["other.txt", "missing.txt"]) == {
+        "other.txt": {"approved": True, "retired": False, "review_date": "2027-01-15"}}  # no row: left out
+
+
+def test_a_null_approval_retirement_or_review_date_is_read_as_none(database):
+    session = db.Session()
+    # null(), not None: given None, SQLAlchemy would write the columns' default, False, instead of a NULL
+    session.add(db.Document(filename="old.txt", approved=null(), retired=null(), review_date=None))
+    session.commit()
+    session.close()
+    assert db.read_governance(["old.txt"]) == {"old.txt": {"approved": None, "retired": None, "review_date": None}}
+
+
+def test_a_document_is_read_with_its_id_retirement_and_text(database):
+    document_id = store()
+    assert db.read_document("policy.txt") == {"id": document_id, "filename": "policy.txt", "retired": False,
+                                              "content": "\n".join(TEXTS)}
+    assert db.read_document("missing.txt") is None
+
+
+def test_a_reinstated_document_is_active_again_and_unapproved_even_if_it_was_approved(database):
+    document_id = store()
+    db.set_approved("policy.txt", True)
+    db.retire_document("policy.txt")
+    db.reinstate_document(document_id, [])
+    assert db.read_governance(["policy.txt"]) == {
+        "policy.txt": {"approved": False, "retired": False, "review_date": "2027-01-15"}}
+
+
+def test_reinstating_stores_only_the_vectors_not_already_stored(database):
+    session = db.Session()
+    session.add(db.Document(filename="policy.txt", retired=True, content="\n".join(TEXTS)))  # no vectors stored
+    session.commit()
+    session.close()
+    document_id = db.read_document("policy.txt")["id"]
+    rows = chunk_rows("policy.txt", TEXTS, VECTORS)
+    assert db.reinstate_document(document_id, rows) == 2
+    assert db.reinstate_document(document_id, rows) == 0  # both stored now: no duplicate, which Postgres would refuse
+    assert chunks_stored(database) == 2
+
+
 def test_a_governance_change_to_an_unknown_document_reports_that_it_found_nothing(database):
     assert not db.set_approved("nothing.txt", True)
-    assert not db.set_retired("nothing.txt", True)
+    assert not db.retire_document("nothing.txt")
 
 
 def test_the_audit_log_reads_back_newest_first_in_utc_with_no_distance_when_nothing_passed(database):

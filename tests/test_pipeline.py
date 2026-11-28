@@ -8,21 +8,48 @@ from sqlalchemy.exc import OperationalError
 
 import pipeline
 from fakes import FakeCollection, fake_gemini, reply_with
-from govern import classify, is_approved, source_warnings
+from govern import RELEVANCE_CUTOFF
 from retrieve import EMBEDDING_MODEL, content_hash, make_chunk_id, new_index
 
 TODAY = date(2026, 11, 18)
 GDPR = {"filename": "gdpr_ch3.txt", "owner": "Legal & Compliance", "version": "2016/679",
-        "approved": True, "review_date": "2027-05-25"}
+        "approved": True, "review_date": "2027-05-25"}  # its row, as startup reads it
 TEXTS = [
     "Art. 33 GDPR | Notification of a personal data breach | 1. … not later than 72 hours after …",
     "Art. 17 GDPR | Right to erasure | 3. Paragraphs 1 and 2 shall not apply …",
 ]
-IDS, METAS = pipeline.chunk_ids_and_metadata(GDPR, TEXTS)
-RETENTION = {"filename": "retention_policy_v1.txt", "owner": "Data Governance", "version": "1.0",
-             "approved": True, "review_date": "2023-01-15"}  # past review
+IDS, METAS = pipeline.chunk_ids_and_metadata("gdpr_ch3.txt", TEXTS)
 RETENTION_TEXTS = ["Section 1. Scope", "Section 2. Breach Notification", "Section 3. Access Requests"]
-RETENTION_IDS, RETENTION_METAS = pipeline.chunk_ids_and_metadata(RETENTION, RETENTION_TEXTS)
+RETENTION_IDS, RETENTION_METAS = pipeline.chunk_ids_and_metadata("retention_policy_v1.txt", RETENTION_TEXTS)
+DRAFT_TEXT = "Section 3. AI-system breaches are reported to the supervisory authority within 24 hours."
+(DRAFT_ID,), (DRAFT_META,) = pipeline.chunk_ids_and_metadata("draft_ai_policy.txt", [DRAFT_TEXT])
+
+
+class Documents:
+    """Stands in for the documents table: each document's governance by filename, and every read made of it.
+
+    A test changes a document's state by changing `rows`, as an approve, a revoke or a retire changes its row.
+    """
+
+    def __init__(self):
+        self.rows = {
+            "gdpr_ch3.txt": {"approved": True, "retired": False, "review_date": "2027-05-25"},
+            "retention_policy_v1.txt": {"approved": True, "retired": False, "review_date": "2023-01-15"},  # past
+            "draft_ai_policy.txt": {"approved": False, "retired": False, "review_date": "2027-12-31"},
+        }
+        self.reads = []
+
+    def read_governance(self, filenames: list[str]) -> dict[str, dict]:
+        self.reads.append(filenames)
+        return {name: dict(self.rows[name]) for name in filenames if name in self.rows}
+
+
+@pytest.fixture(autouse=True)
+def documents(monkeypatch) -> Documents:
+    """Replaces the governance read in every test here: no database."""
+    table = Documents()
+    monkeypatch.setattr(pipeline, "read_governance", table.read_governance)
+    return table
 
 
 @pytest.fixture
@@ -42,26 +69,38 @@ def answers(reply: str):
     return lambda client, question, chunk_texts: reply
 
 
-def test_with_no_chunk_under_the_cutoff_the_model_is_not_asked_and_no_distance_is_logged(logged):
+def answers_recording(reply: str, sent: list[list[str]]):
+    """Like answers(reply), and records in `sent` the chunk texts the model was given."""
+    def generate(client, question: str, chunk_texts: list[str]) -> str:
+        sent.append(chunk_texts)
+        return reply
+    return generate
+
+
+def test_with_no_chunk_under_the_cutoff_the_model_is_not_asked_and_no_distance_is_logged(logged, documents):
     collection = FakeCollection([(TEXTS[1], IDS[1], 1.3, METAS[1])])
     result = pipeline.answer_question("Who is our DPO?", collection, None, today=TODAY, generate=no_model)
     assert result["tier"] == "BRONZE"
     assert result["sources"] == []
     assert result["refused"] is True
     assert result["timings_ms"]["generation"] is None  # not 0: the model wasn't asked
+    assert result["timings_ms"]["governance"] is None  # nothing to read governance for
+    assert documents.reads == []
     assert logged == [{"answer": "No sufficiently relevant source found.", "tier": "BRONZE",
                        "reason": "no relevant source in the corpus", "chunks": [], "warnings": []}]
 
 
-def test_the_audit_row_names_exactly_the_chunks_that_passed_the_filter(logged):
+def test_the_audit_row_names_exactly_the_chunks_that_passed_the_filter_with_the_state_used(logged):
     collection = FakeCollection([(TEXTS[0], IDS[0], 0.785, METAS[0]), (TEXTS[1], IDS[1], 1.3, METAS[1])])
     result = pipeline.answer_question("How fast must a breach be reported?", collection, None, today=TODAY,
                                       generate=answers("Within 72 hours."))
     assert result["sources"] == [IDS[0]]
     assert result["refused"] is False
     assert logged[0]["answer"] == "Within 72 hours."
+    # approved and review_date: the state the tier was decided from, so the row shows which state that was
     assert logged[0]["chunks"] == [{"chunk_id": IDS[0], "source": "gdpr_ch3.txt",
-                                    "content_hash": content_hash(TEXTS[0]), "distance": 0.785}]
+                                    "content_hash": content_hash(TEXTS[0]), "distance": 0.785,
+                                    "approved": True, "review_date": "2027-05-25"}]
 
 
 def test_a_refusal_shows_a_fixed_answer_in_the_response_and_in_the_audit_row(logged):
@@ -83,12 +122,107 @@ def test_a_source_with_several_passing_chunks_is_warned_about_once(logged):
     assert logged[0]["warnings"] == ["expired source: retention_policy_v1.txt"]
 
 
+def test_governance_is_read_once_per_question_for_the_documents_of_the_passing_chunks_only(logged, documents):
+    collection = FakeCollection([(TEXTS[0], IDS[0], 0.785, METAS[0]), (TEXTS[1], IDS[1], 0.9, METAS[1]),
+                                 (RETENTION_TEXTS[1], RETENTION_IDS[1], 1.3, RETENTION_METAS[1])])
+    pipeline.answer_question("How fast must a breach be reported?", collection, None, today=TODAY,
+                             generate=answers("Within 72 hours."))
+    assert documents.reads == [["gdpr_ch3.txt"]]  # one read, GDPR named once, the retention policy not at all
+
+
+def test_an_approval_or_a_revocation_counts_from_the_next_question_on_the_same_index(logged, documents):
+    collection = FakeCollection([(TEXTS[0], IDS[0], 0.785, METAS[0])])  # never rebuilt: no restart
+
+    def tier_and_reason() -> tuple[str, str]:
+        result = pipeline.answer_question("How fast must a breach be reported?", collection, None, today=TODAY,
+                                          generate=answers("Within 72 hours."))
+        return result["tier"], result["reason"]
+
+    assert tier_and_reason() == ("GOLD", "answered from an approved, current source")
+    documents.rows["gdpr_ch3.txt"]["approved"] = False  # a revocation: Postgres changes, the index doesn't
+    assert tier_and_reason() == ("BRONZE", "source not approved: gdpr_ch3.txt")
+    documents.rows["gdpr_ch3.txt"]["approved"] = True  # approved again
+    assert tier_and_reason() == ("GOLD", "answered from an approved, current source")
+
+
+def test_a_retired_documents_chunk_is_not_used_anywhere_and_is_logged(logged, documents, caplog):
+    documents.rows["retention_policy_v1.txt"]["retired"] = True  # as if its chunks were still in the index
+    sent = []
+    collection = FakeCollection([(RETENTION_TEXTS[1], RETENTION_IDS[1], 0.673, RETENTION_METAS[1]),
+                                 (TEXTS[0], IDS[0], 0.837, METAS[0])])
+    result = pipeline.answer_question("How fast must a breach be reported?", collection, None, today=TODAY,
+                                      generate=answers_recording("Within 72 hours.", sent))
+    assert sent == [[TEXTS[0]]]  # the model never saw the retired policy
+    assert (result["sources"], result["distances"], result["warnings"]) == ([IDS[0]], [0.837], [])
+    assert (result["tier"], result["reason"]) == ("GOLD", "answered from an approved, current source")
+    assert [chunk["chunk_id"] for chunk in logged[0]["chunks"]] == [IDS[0]]
+    assert f"{RETENTION_IDS[1]!r} is in the index, but its document is retired: not used" in caplog.text
+
+
+def test_if_every_passing_chunk_is_from_a_retired_document_the_model_is_not_asked(logged, documents):
+    documents.rows["gdpr_ch3.txt"]["retired"] = True
+    collection = FakeCollection([(TEXTS[0], IDS[0], 0.785, METAS[0])])
+    result = pipeline.answer_question("How fast must a breach be reported?", collection, None, today=TODAY,
+                                      generate=no_model)
+    assert (result["tier"], result["reason"], result["sources"]) == ("BRONZE", "no relevant source in the corpus", [])
+    assert result["timings_ms"]["generation"] is None
+    assert isinstance(result["timings_ms"]["governance"], int)  # the read was made
+    assert logged[0]["chunks"] == []
+
+
+def test_a_chunk_whose_document_has_no_row_counts_as_unapproved_and_is_logged(logged, documents, caplog):
+    del documents.rows["gdpr_ch3.txt"]
+    collection = FakeCollection([(TEXTS[0], IDS[0], 0.785, METAS[0])])
+    result = pipeline.answer_question("How fast must a breach be reported?", collection, None, today=TODAY,
+                                      generate=answers("Within 72 hours."))
+    assert (result["tier"], result["reason"]) == ("BRONZE", "source not approved: gdpr_ch3.txt")
+    assert result["warnings"] == ["no valid review date: gdpr_ch3.txt", "unapproved source: gdpr_ch3.txt"]
+    assert (logged[0]["chunks"][0]["approved"], logged[0]["chunks"][0]["review_date"]) == (None, None)
+    assert f"{IDS[0]!r} is in the index, but its document has no row: counted as unapproved" in caplog.text
+
+
+@pytest.mark.parametrize("column, tier, reason", [
+    ("approved", "BRONZE", "source not approved: gdpr_ch3.txt"),
+    ("review_date", "SILVER", "source has no valid review date, so it counts as past review: gdpr_ch3.txt"),
+])
+def test_a_null_approval_or_review_date_in_postgres_fails_closed(logged, documents, column, tier, reason):
+    documents.rows["gdpr_ch3.txt"][column] = None  # a NULL in Postgres reaches the tier rules as None
+    collection = FakeCollection([(TEXTS[0], IDS[0], 0.785, METAS[0])])
+    result = pipeline.answer_question("How fast must a breach be reported?", collection, None, today=TODAY,
+                                      generate=answers("Within 72 hours."))
+    assert (result["tier"], result["reason"]) == (tier, reason)
+
+
+def test_a_chunk_exactly_at_the_cutoff_takes_no_part_in_the_answer(logged, documents):
+    # The filter keeps distances strictly below the cutoff: an unapproved source at exactly 1.2 can't veto
+    sent = []
+    collection = FakeCollection([(TEXTS[0], IDS[0], 0.8, METAS[0]),
+                                 (DRAFT_TEXT, DRAFT_ID, RELEVANCE_CUTOFF, DRAFT_META)])
+    result = pipeline.answer_question("How fast must a breach be reported?", collection, None, today=TODAY,
+                                      generate=answers_recording("Within 72 hours.", sent))
+    assert (result["tier"], result["sources"]) == ("GOLD", [IDS[0]])
+    assert sent == [[TEXTS[0]]]
+    assert documents.reads == [["gdpr_ch3.txt"]]  # the draft's state isn't even read
+
+
+def test_if_governance_cant_be_read_the_model_is_not_asked_and_nothing_is_audited(logged, monkeypatch):
+    def unreachable(filenames):
+        raise OperationalError("SELECT ...", {}, Exception("connection refused"))
+
+    monkeypatch.setattr(pipeline, "read_governance", unreachable)
+    collection = FakeCollection([(TEXTS[0], IDS[0], 0.785, METAS[0])])
+    with pytest.raises(OperationalError):  # the API's 500: no answer without its governance
+        pipeline.answer_question("How fast must a breach be reported?", collection, None, today=TODAY,
+                                 generate=no_model)
+    assert logged == []
+
+
 def test_timings_cover_each_step_in_whole_milliseconds(logged):
     collection = FakeCollection([(TEXTS[0], IDS[0], 0.785, METAS[0])])
     result = pipeline.answer_question("How fast must a breach be reported?", collection, None, today=TODAY,
                                       generate=answers("Within 72 hours."))
     timings = result["timings_ms"]
-    assert list(timings) == ["retrieval", "generation", "audit_write", "total"]
+    assert list(timings) == ["retrieval", "governance", "generation", "audit_write", "total"]
     assert all(isinstance(ms, int) and ms >= 0 for ms in timings.values())
 
 
@@ -271,25 +405,13 @@ def indexed_at_startup(**row_changes) -> dict:
     return collection.query(query_embeddings=[FRESH], n_results=1)["metadatas"][0][0]
 
 
-def test_an_approved_document_comes_back_from_a_real_index_as_true():
-    """is_approved needs exactly True: if the index gave back 1 or "true" instead, every answer would turn BRONZE."""
-    meta = indexed_at_startup(approved=True)
-    assert meta["approved"] is True
-    assert is_approved(meta)
+def test_a_row_whose_nullable_columns_are_all_null_still_indexes():
+    """The index refuses None as a metadata value, and since P1.1 it holds no column that can be NULL.
 
-
-@pytest.mark.parametrize("approved", [False, None])  # None: a NULL in Postgres, which the index would refuse
-def test_an_unapproved_or_null_approved_document_is_indexed_and_makes_answers_bronze(approved):
-    meta = indexed_at_startup(approved=approved)
-    assert meta["approved"] is False
-    assert classify([meta], [0.8], "Within 72 hours.", TODAY) == ("BRONZE", "source not approved: gdpr_ch3.txt")
-
-
-def test_a_document_with_a_null_review_date_is_indexed_and_counts_as_past_review():
-    meta = indexed_at_startup(review_date=None)
-    assert classify([meta], [0.8], "Within 72 hours.", TODAY) == (
-        "SILVER", "source has no valid review date, so it counts as past review: gdpr_ch3.txt")
-    assert source_warnings([meta], TODAY) == ["no valid review date: gdpr_ch3.txt"]
+    What the tier rules make of a NULL approval or review date: test_a_null_approval_or_review_date_in_postgres….
+    """
+    meta = indexed_at_startup(owner=None, version=None, approved=None, review_date=None)
+    assert meta == {"source": "gdpr_ch3.txt", "chunk_index": 0, "content_hash": content_hash(TEXTS[0])}
 
 
 def test_the_stored_rows_carry_the_same_ids_as_the_index():

@@ -73,3 +73,8 @@ def add_to_index(collection, ids, chunks, metadatas, embeddings=None):
     """Add chunks to the index with their vectors. Given no vectors, Chroma computes them, which is the slow part."""
     collection.add(ids=ids, documents=chunks, metadatas=metadatas, embeddings=embeddings)
     return len(chunks)
+
+
+def remove_from_index(collection, filename: str) -> int:
+    """Delete every chunk of one document from the index; returns how many there were (0 is not an error)."""
+    return collection.delete(where={"source": filename})["deleted"]

@@ -718,3 +718,87 @@ Commits: backend `29a4f3e` and the one that corrects this entry; dashboard `5d53
   - **The fix, dashboard `a307112`:** `npm install --package-lock-only` with npm 11.19.1, which rewrites only the lock file.
     - **What changes:** it adds the missing entries, moves the optional `@emnapi/wasi-threads` from 1.2.1 to 1.2.3, and clears a stale `peer` flag on 13 packages. No installed package changes version.
     - **The result:** `npm ci --dry-run` then passed with both npm versions. CI went green in about a minute: `npm ci` installed 398 packages, lint was clean, and the build generated its 6 pages.
+
+## 28 Nov 2026 · P1.1: governance read from Postgres for every question; retire at once; reinstate
+
+Commits: the P1.1 commit in each repo. Eval run: `evals/results/2026-11-28-p1.1.json`.
+
+**Context.**
+- **Every chunk in the index carried a copy of its document's approval and review date,** made when the index was built (`pipeline.chunk_ids_and_metadata`). The tier rules read that copy.
+- **Approve, revoke and retire wrote only Postgres,** so nothing changed until a restart, about 3 minutes on Render (Ship 1). A retired document went on answering until then, and nothing could bring one back: there was no reinstate.
+- **The copy failed open.** A revoked document kept the approval it had at the last start, so answers drawn from it stayed GOLD until the restart.
+- **`classify` applied the relevance cutoff a second time,** redundant behind `answer_question` (P0.6's note).
+
+**Decision.**
+- **The index holds no governance.** Chroma metadata is `source`, `chunk_index` and `content_hash`; `owner` and `version` left too. The NULL → `False`/`""` conversion went with them: the index no longer sees a column that can be NULL.
+- **One query per question,** after the relevance filter. `db.read_governance` reads `approved`, `retired` and `review_date` for the documents of the chunks that passed. `pipeline.governed_chunks`, a pure function, attaches each document's state to its chunks:
+  - **a retired document's chunk** is dropped and logged as an error. Retire takes chunks out of the index, so one found there means the index and Postgres disagree, and Postgres decides.
+  - **a chunk whose document has no row** is kept, as unapproved with no review date (fail closed), also logged.
+
+  The same governed chunks feed the model, the warnings, the tier, the audit row and the response. If none is left, the existing no-relevant-source path runs, without the model. If Postgres can't be read, the question fails (500) before the model is asked.
+- **The audit row records the state used:** each `chunks` entry gains `approved` and `review_date`. The column is JSON text, so there is no migration.
+- **`timings_ms.governance`** holds the read's milliseconds; it is `None` when no chunk passed.
+- **`classify(chunks, reply, today)`:** the `distances` argument and the second cutoff filter went. An empty list is still BRONZE, `NO_RELEVANT_SOURCE`.
+- **Retire:** `db.retire_document` (Postgres) first, then `retrieve.remove_from_index` (`collection.delete(where={"source": …})`), then the name leaves `indexed_documents` and `failed_documents`.
+  - **Postgres first,** because the read drops a retired document's chunks anyway: if the index step failed, answers would still be right, and retiring again is safe.
+  - **The chunks are deleted all the same:** left in the index, they would still take places in each question's top 5.
+- **Reinstate,** `POST /documents/{filename}/reinstate`:
+  - **It refuses** an unknown document (404); one that isn't retired (409: reinstating an active document would silently revoke its approval); and one whose text was never stored (409, as `h0_missing_file_test.txt` locally).
+  - **It chunks the stored text.** It uses its stored vectors when every chunk has one, and embeds otherwise: `backfill_vectors.py` gave retired rows none.
+  - **It adds the chunks to the index, then runs one transaction:** `retired=False`, `approved=False`, and the vector rows not yet stored. Any failure takes the chunks out of the index again: 500, "nothing was changed".
+  - **It holds `UPLOAD_LOCK`,** like an upload, because it may embed. The 503 now says "another document is being indexed" for both.
+- **`set_retired(filename, retired)` became `retire_document(filename)`.** `reinstate_document`, which always resets the approval, is the only way back.
+- **Dashboard:** the Retire confirmation now says that it takes effect immediately and that a reinstated document comes back unapproved.
+
+**Alternatives considered.**
+- **Update the index's copy on every approve, revoke and retire** (`collection.update` on the document's chunks).
+  - No extra query per question.
+  - But it keeps two copies of the same facts, and every path that changes Postgres must remember to change the index too.
+  - A path that forgets, or fails after its commit, leaves a stale copy that fails open: a revoked document still GOLD. The read fails closed instead: a missing row is unapproved.
+- **Cache governance in memory and invalidate it on each change.** Faster again, but with the same two-copies problem, plus invalidation code. Not worth it at 2 ms a question.
+- **One transaction for the read, the answer and the audit row.** It would hold a transaction open across the model call, up to a minute. Instead the audit row records the state that was read.
+- **A new `audit_log.governance` column** (migration 0005) instead of two keys in each `chunks` entry. It would be cleaner to query, but it means a migration on Neon for data that already has a JSON home, next to the chunk it governed.
+- **For reinstate, commit first and index second, as `/upload` does.** Undoing the commit after a failed index would need a second write, which can fail too, and it would leave the approval reset. Indexing first is safe: the row still says retired until the commit, so the read drops those chunks.
+- **Leave retired chunks in the index and let the read drop them.** A simpler retire, but they would crowd live chunks out of the top 5.
+- **Answer 200 to reinstating an active document, as a no-op.** It would have to choose between resetting the approval silently and leaving a reinstate that doesn't reinstate. 409 is explicit.
+
+**Consequences and limitations.**
+- **Every question waits for Postgres before the model:** one round trip, plus `pool_pre_ping`'s check. That was 2 ms median locally (below). Neon's wake-up delay moves from `audit_write` into `governance`. Production's figure will come from Render's "answered:" lines at Ship 2.
+- **The read and the answer aren't one transaction.** A change committed while the model is answering is judged by the earlier state, and the audit row shows which state that was.
+- **The index can fall behind Postgres,** if the second step of a retire or a reinstate fails, or if two reviewers change one document at the same moment: there is one lock for indexing, none for retire.
+  - Answers stay governed, and the next restart rebuilds the index. At worst, an active document is missing from it until then.
+  - A retire whose index step fails answers 500 although Postgres was changed. Repeating it is safe.
+- **A question asked during a reinstate's commit drops that document's chunks and logs an error.** That's expected, not a fault, but it reads like one.
+- **Reinstate can take minutes on Render** for a document without stored vectors (about 3 s per chunk). An upload meanwhile gets a 503, and vice versa.
+- **Anyone can reinstate until P1.2.** A reinstated document comes back unapproved, so the worst a stranger can do is veto related answers to BRONZE, as with an upload. P1.1 mustn't ship without P1.2; Ship 2 has both.
+- **`pdf_robustness.py`'s PDFs have no row in the eval database.** A re-run counts them as unapproved, as before, and logs an error for each chunk used. Its results don't change.
+- **The dashboard can't reinstate yet** (P1.3); only the API can.
+- **No migration, no deploy order.** The response changes are additive: `timings_ms.governance`, two keys in each audit chunk, a new endpoint.
+
+**How it was verified.**
+- **Chroma first.** Retire can shrink the index below 5 chunks, or empty it, which never happened before.
+  - A test queries a real index holding 1 chunk, then none, for 5 results. Chroma 1.5.9 returns what it has (`[[]]` when empty) without raising, so `search` needs no guard.
+  - `delete` reports how many chunks it removed.
+- **pytest:** 280 passed against `compliance_test`, against 261 before.
+- **Four deliberate breaks, each caught.** A throwaway plugin in the scratchpad replaced one function per run and wrote nothing.
+  - Retired chunks kept → 3 tests fail.
+  - Retire leaving the chunks in the index (the old behaviour) → 3.
+  - Reinstate keeping the old approval → 3.
+  - Governance read once and then remembered, a stale copy like the index's was → 1, the end-to-end API test.
+- **The eval, from the cache only.** A launcher ran `run_eval`'s own `main()` with the model call replaced by a stop, so a cache miss would have ended the run without calling Gemini.
+  - **Model calls:** 0; 41 answers came from the cache.
+  - **The totals:** refusal 41/48, facts 25/34, tier 31/48, sources 22/34, P0.4's numbers.
+  - **Question by question:** all 48 have the same tier, reason, refusal, answer, warnings, sources, distances and scores. The corpus hash is unchanged.
+  - **The cost:** the governance read took a median of 2 ms (1–3 ms) on the 41 questions that made it; the 7 with no passing chunk made none.
+- **The real startup on the development database,** through `TestClient` with its lifespan, no question asked: 3 documents and 26 chunks from stored vectors, nothing failed, no re-embedding. Each chunk's metadata is `source`, `chunk_index` and `content_hash` only.
+- **The dashboard:** `eslint` passes and `npm run build` succeeds.
+- **By hand (Raj), on the local database, with uvicorn and the dashboard: all seven checks passed.**
+  1. Retired `stage3_check.txt` → its question got nothing from it.
+  2. Reinstated through the API → `"approved": false`; the next answer BRONZE, "unapproved source: stage3_check.txt", with its answer.
+  3. Approved on the Documents page → GOLD with no restart; revoked → BRONZE.
+  4. Retired again → gone from the sources, `/health` back to its counts.
+  5. `ship check (1).txt`, which had no stored vector → reinstated, embedded and stored; no "re-embedding" line after a restart. Then retired again.
+  6. Reinstating `h0_missing_file_test.txt` (no text) and `gdpr_ch3.txt` (not retired) → 409 each, GDPR still approved.
+  7. `/audit` rows carry `approved` and `review_date` per chunk, and the "answered:" log lines `governance`.
+
+  Afterwards (read-only check), the local database's governance is as before, except that `ship check (1).txt` now has its vector stored.
