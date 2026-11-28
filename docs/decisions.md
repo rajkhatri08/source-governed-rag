@@ -659,7 +659,7 @@ Commits: the P0.4 commit in each repo. Measurements: [docs/eval/p0.4.md](eval/p0
 
 ## 28 Nov 2026 · P0.6: tests against a real database, the order of the tier rules, and CI
 
-Commits: the P0.6 commit in each repo.
+Commits: backend `29a4f3e` and the one that corrects this entry; dashboard `5d533d6` and `a307112` (the lock file).
 
 **Context.**
 - **The tests used no database.** The paths that matter when something goes wrong had been checked once, by hand, on a scratch database (P0.3, P0.3b): Postgres refusing a duplicate name (SQLSTATE 23505), the clean-up delete after a failed index and its cascade to the chunks, the stored vectors, the approve, unapprove, retire and audit endpoints.
@@ -692,6 +692,7 @@ Commits: the P0.6 commit in each repo.
 - **`ﬀ`, `ﬃ` and `ﬄ` are replaced only in PDFs uploaded after this ships;** stored text can't be extracted again. Of the test PDFs, only `gdpr1.pdf` contains them, and it is in no database.
 - **After any new migration,** `compliance_test` needs `alembic -x db=test upgrade head`; a test run stops and says so.
 - **The CI badge shows "no status"** until Ship 2 puts the workflow on `main`.
+- **Vercel installs with `npm install`.** That repairs a lock file out of sync with `package.json` without saying so, so only the dashboard's CI, with `npm ci`, catches one.
 
 **How it was verified.**
 - **Against `compliance_test`, built from nothing by the migrations.** `alembic -x db=test upgrade head` ran 0001 → 0004 on the empty database, and `alembic -x db=test check` found no new upgrade operations. So the models match what the migrations build, not only what the stamped databases hold.
@@ -710,5 +711,10 @@ Commits: the P0.6 commit in each repo.
 - **The refusals, none of which connects anywhere:** `TEST_DATABASE_URL` naming a `neon.tech` host, or the database `compliance`, stops pytest with its message and exit code 1 before any test runs; `CI=true` without `TEST_DATABASE_URL` does the same; `alembic -x db=test` refuses the same URLs, and `-x db=tset` stops.
 - **The ligatures, measured read-only** with `upload.extract_text` on the PDF test set and `gdpr1.pdf`: only `gdpr1.pdf` still held any (4 `ﬀ`, 2 `ﬃ`), and replacing them changed no document's chunk count.
 - **No eval run.** Production's tiers can't change (`answer_question` never let `classify` see an empty list), and the eval corpus is all .txt, so the ligatures never reach it.
-- **The frontend's three CI steps, locally:** `eslint` passes, `package-lock.json` matches `package.json`, and `npm run build` succeeds with the CI's environment.
-- **CI's first runs are on this commit,** so their results are in each repo's Actions tab.
+- **The frontend's CI steps, locally:** `eslint` passes, and `npm run build` succeeds with the CI's environment. This entry first also said that `package-lock.json` matched `package.json`. That was never checked with `npm ci` itself, and it was wrong (next bullet).
+- **CI's first runs:**
+  - **Backend, `29a4f3e`: green,** in about a minute. On a fresh `postgres:18`, the migrations ran 0001 → 0004, `alembic check` found no differences, and pytest passed 261 with 0 skipped.
+  - **Dashboard, `5d533d6`: failed at `npm ci`,** so lint and build never ran. The lock file, unchanged since 23 Aug, lacked entries that optional WebAssembly builds need: the `@emnapi` packages of sharp's, Tailwind's and an ESLint resolver's. npm 11.6.2 refuses it too, not only CI's 11.19.1.
+  - **The fix, dashboard `a307112`:** `npm install --package-lock-only` with npm 11.19.1, which rewrites only the lock file.
+    - **What changes:** it adds the missing entries, moves the optional `@emnapi/wasi-threads` from 1.2.1 to 1.2.3, and clears a stale `peer` flag on 13 packages. No installed package changes version.
+    - **The result:** `npm ci --dry-run` then passed with both npm versions. CI went green in about a minute: `npm ci` installed 398 packages, lint was clean, and the build generated its 6 pages.
