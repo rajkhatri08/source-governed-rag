@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import null, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 
 import db
 from db import is_unique_violation
@@ -106,7 +106,7 @@ def test_deleting_a_document_deletes_its_chunks_with_it(database):
 
 def test_a_retired_document_is_not_indexed_but_its_name_stays_taken(database):
     store()
-    assert db.retire_document("policy.txt")
+    assert db.retire_document("policy.txt", actor="raj")
     assert db.read_documents_to_index() == []
     assert db.document_exists("policy.txt")
 
@@ -114,7 +114,7 @@ def test_a_retired_document_is_not_indexed_but_its_name_stays_taken(database):
 def test_governance_is_read_for_the_named_documents_only_as_postgres_holds_it_now(database):
     store()
     store("other.txt")
-    db.set_approved("other.txt", True)
+    db.set_approved("other.txt", True, actor="raj")
     assert db.read_governance(["other.txt", "missing.txt"]) == {
         "other.txt": {"approved": True, "retired": False, "review_date": "2027-01-15"}}  # no row: left out
 
@@ -137,9 +137,9 @@ def test_a_document_is_read_with_its_id_retirement_and_text(database):
 
 def test_a_reinstated_document_is_active_again_and_unapproved_even_if_it_was_approved(database):
     document_id = store()
-    db.set_approved("policy.txt", True)
-    db.retire_document("policy.txt")
-    db.reinstate_document(document_id, [])
+    db.set_approved("policy.txt", True, actor="raj")
+    db.retire_document("policy.txt", actor="raj")
+    db.reinstate_document(document_id, [], actor="raj")
     assert db.read_governance(["policy.txt"]) == {
         "policy.txt": {"approved": False, "retired": False, "review_date": "2027-01-15"}}
 
@@ -151,14 +151,70 @@ def test_reinstating_stores_only_the_vectors_not_already_stored(database):
     session.close()
     document_id = db.read_document("policy.txt")["id"]
     rows = chunk_rows("policy.txt", TEXTS, VECTORS)
-    assert db.reinstate_document(document_id, rows) == 2
-    assert db.reinstate_document(document_id, rows) == 0  # both stored now: no duplicate, which Postgres would refuse
+    assert db.reinstate_document(document_id, rows, actor="raj") == 2
+    # Both stored now, so none is added again: a duplicate, which Postgres would refuse
+    assert db.reinstate_document(document_id, rows, actor="raj") == 0
     assert chunks_stored(database) == 2
 
 
-def test_a_governance_change_to_an_unknown_document_reports_that_it_found_nothing(database):
-    assert not db.set_approved("nothing.txt", True)
-    assert not db.retire_document("nothing.txt")
+def test_a_governance_change_to_an_unknown_document_reports_that_it_found_nothing_and_records_nothing(database):
+    assert not db.set_approved("nothing.txt", True, actor="raj")
+    assert not db.retire_document("nothing.txt", actor="raj")
+    assert db.read_governance_events() == []
+
+
+def state(approved: bool, retired: bool) -> dict:
+    """A governance event's before or after for the document store() writes."""
+    return {"approved": approved, "retired": retired, "review_date": "2027-01-15"}
+
+
+def test_each_change_is_recorded_with_who_made_it_and_the_state_before_and_after(database):
+    document_id = store()
+    db.set_approved("policy.txt", True, actor="raj")
+    db.set_approved("policy.txt", True, actor="raj")  # changes nothing, but someone did it: recorded too
+    db.retire_document("policy.txt", actor="reviewer2")
+    db.reinstate_document(document_id, [], actor="raj")
+    events = db.read_governance_events("policy.txt")  # newest first
+    assert [(e["action"], e["actor"], e["before"], e["after"]) for e in reversed(events)] == [
+        ("approve", "raj", state(False, False), state(True, False)),
+        ("approve", "raj", state(True, False), state(True, False)),
+        ("retire", "reviewer2", state(True, False), state(True, True)),
+        ("reinstate", "raj", state(True, True), state(False, False)),
+    ]
+    assert all(e["filename"] == "policy.txt" and e["timestamp"].endswith("+00:00") for e in events)
+
+
+def test_a_change_and_its_event_are_one_transaction_so_there_is_no_change_without_a_record(database):
+    store()
+    with pytest.raises(IntegrityError):  # an event without an actor can't be stored (NOT NULL)...
+        db.set_approved("policy.txt", True, actor=None)
+    assert db.read_governance(["policy.txt"])["policy.txt"]["approved"] is False  # ...so the approval wasn't either
+    assert db.read_governance_events() == []
+
+
+def test_the_history_is_read_for_one_document_or_for_all_newest_first(database):
+    store()
+    store("other.txt")
+    db.set_approved("policy.txt", True, actor="raj")
+    db.set_approved("other.txt", True, actor="raj")
+    assert [e["filename"] for e in db.read_governance_events("policy.txt")] == ["policy.txt"]
+    assert [e["filename"] for e in db.read_governance_events()] == ["other.txt", "policy.txt"]
+
+
+@pytest.mark.parametrize("statement", [
+    "UPDATE governance_events SET actor = 'someone else' WHERE id = :id",
+    "DELETE FROM governance_events WHERE id = :id",
+    "TRUNCATE governance_events",  # tried on compliance_test only, in a savepoint: allowed by Raj on 29 Nov
+])
+def test_postgres_itself_refuses_to_change_or_remove_a_governance_event(database, statement):
+    store()
+    db.set_approved("policy.txt", True, actor="raj")
+    event_id = db.read_governance_events()[0]["id"]
+    parameters = {"id": event_id} if ":id" in statement else {}
+    with pytest.raises(DBAPIError, match="governance_events is append-only"):
+        with database.begin_nested():  # a savepoint: the refused statement is undone back to here
+            database.execute(text(statement), parameters)
+    assert [(e["id"], e["actor"]) for e in db.read_governance_events()] == [(event_id, "raj")]
 
 
 def test_the_audit_log_reads_back_newest_first_in_utc_with_no_distance_when_nothing_passed(database):

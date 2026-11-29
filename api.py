@@ -4,21 +4,24 @@ import resource
 import sys
 import threading
 import time
+from collections import deque
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Request, Response, UploadFile, File, Form
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, UploadFile, File, Form
 from fastapi.datastructures import State
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 from sqlalchemy.exc import OperationalError
 
+from auth import reviewer_for, reviewer_tokens
 from govern import is_expired
 from db import (DuplicateDocument, database_reachable, delete_document, document_exists, insert_document,
-                read_document, read_documents, read_documents_to_index, read_log_db, reinstate_document,
-                retire_document, set_approved)
+                read_document, read_documents, read_documents_to_index, read_governance_events, read_log_db,
+                reinstate_document, retire_document, set_approved)
 from generate import new_client
 from ingest import chunk_document
 from pipeline import (ModelUnavailable, answer_question, chunk_rows, index_document, index_documents,
@@ -38,6 +41,10 @@ REINSTATE_FAILED = "reinstating the document failed, so nothing was changed; ple
 # One document indexed at a time, by an upload or a reinstate: two large PDFs parsed and embedded at once could
 # exhaust a 512 MB server.
 UPLOAD_LOCK = threading.Lock()
+# Uploads need no token, so each client address may try this many in any hour: room to try several documents of
+# one's own, not to flood the index with unapproved ones.
+UPLOADS_PER_HOUR = 10
+HOUR = 3600  # seconds
 
 
 def peak_memory_mb() -> float:
@@ -64,6 +71,25 @@ def read_documents_with_retry() -> list[dict]:
     return read_documents_to_index()
 
 
+def load_reviewers() -> dict[str, str]:
+    """REVIEWER_TOKENS, read once at startup. A malformed value means no reviewers, not no service.
+
+    Stopping instead would fail the deploy, and Render would go on running the previous code, which has no login at
+    all; with no reviewers, the site still answers questions and refuses every governance change (fail closed).
+    The log says what is wrong, or how many tokens there are, and never quotes one.
+    """
+    try:
+        reviewers = reviewer_tokens(os.getenv("REVIEWER_TOKENS"))
+    except ValueError as e:
+        logger.error(f"startup: {e}; until it is fixed, every governance change will be refused")
+        return {}
+    if reviewers:
+        logger.info(f"startup: reviewer tokens configured: {len(reviewers)}")
+    else:
+        logger.warning("startup: REVIEWER_TOKENS is empty or not set, so every governance change will be refused")
+    return reviewers
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Runs once, before the first request is served: load the embedding model, index the text stored in Postgres."""
@@ -76,6 +102,8 @@ async def lifespan(app: FastAPI):
     except Exception:
         logger.exception("loading the embedding model failed at startup; the first question will try again")
     app.state.client = new_client(os.getenv("GOOGLE_API_KEY"))
+    app.state.reviewers = load_reviewers()
+    app.state.recent_uploads = {}  # each client address's uploads in the last hour (upload_retry_after)
     app.state.collection = new_index()
     indexed, failed = index_documents(app.state.collection, read_documents_with_retry())
     app.state.indexed_documents = set(indexed)
@@ -158,6 +186,22 @@ def documents():
     return {"count": len(docs), "documents": docs}
 
 
+def upload_retry_after(recent: dict[str, deque], client: str, now: float) -> int | None:
+    """None if `client` may upload now, and this upload is counted; otherwise the seconds until it may.
+
+    `recent` holds each client address's uploads in the last HOUR, as time.monotonic() readings, oldest first.
+    A refused upload isn't counted: it cost nothing. Called only while UPLOAD_LOCK is held, so `recent` needs no
+    lock of its own.
+    """
+    uploads = recent.setdefault(client, deque())
+    while uploads and uploads[0] <= now - HOUR:
+        uploads.popleft()  # older than an hour: no longer counted
+    if len(uploads) >= UPLOADS_PER_HOUR:
+        return int(uploads[0] + HOUR - now) + 1  # when the oldest one leaves the hour
+    uploads.append(now)
+    return None
+
+
 @app.post("/upload")
 def upload(
     request: Request,
@@ -170,12 +214,21 @@ def upload(
 
     A plain `def`, not `async def`: FastAPI runs it in a worker thread, so parsing and embedding a
     large PDF don't hold up other requests. Nothing is written to disk. One document is indexed at a
-    time: an upload or a reinstate arriving meanwhile is refused with 503.
+    time: an upload or a reinstate arriving meanwhile is refused with 503. No token is needed, so one
+    client address may upload UPLOADS_PER_HOUR times in an hour, rejected files included; then 429.
     """
     if not UPLOAD_LOCK.acquire(blocking=False):
         raise indexing_busy()
     started = time.perf_counter()
     try:
+        # The address uvicorn reports. On Render that is the visitor's, from X-Forwarded-For, only once
+        # FORWARDED_ALLOW_IPS=* is set (Ship 2); otherwise it is Render's proxy, the same for every visitor.
+        client = request.client.host if request.client else "unknown"
+        retry_after = upload_retry_after(request.app.state.recent_uploads, client, time.monotonic())
+        if retry_after is not None:
+            raise HTTPException(status_code=429, detail=f"too many uploads from this address: at most "
+                                                        f"{UPLOADS_PER_HOUR} an hour; please try again later",
+                                headers={"Retry-After": str(retry_after)})
         data = file.file.read(MAX_UPLOAD_BYTES + 1)  # one byte over the limit is enough to know it's too big
         # Peak memory is logged before and after: it only ever rises, so a rise between the two lines is this
         # upload's own. Render's free tier shows no memory graph, so these lines are the measurement.
@@ -240,43 +293,62 @@ def process_upload(state: State, raw_name: str | None, data: bytes, *, owner: st
     return {"filename": prepared.filename, "chunks": len(prepared.chunks), "approved": False}
 
 
+# Reads "Authorization: Bearer <token>", and gives /docs its Authorize button. auto_error=False, so that a missing
+# header, or one of another scheme, gets the same 401 as a wrong token, from reviewer() below.
+BEARER = HTTPBearer(auto_error=False)
+
+
+def reviewer(request: Request, credentials: HTTPAuthorizationCredentials | None = Depends(BEARER)) -> str:
+    """The name of the reviewer whose token came with the request; otherwise 401, before the route reads anything.
+
+    The routes that change governance depend on it. A missing token, a wrong one and none configured all get the
+    same answer, and the log never holds the token sent.
+    """
+    name = reviewer_for(credentials.credentials if credentials else "", request.app.state.reviewers)
+    if name is None:
+        logger.warning(f"refused {request.method} {request.url.path!r}: no valid reviewer token")
+        raise HTTPException(status_code=401, detail="a reviewer token is required",
+                            headers={"WWW-Authenticate": "Bearer"})
+    return name
+
+
 @app.post("/documents/{filename}/approve")
-def approve(filename: str):
-    found = set_approved(filename, True)
-    if not found:
+def approve(filename: str, actor: str = Depends(reviewer)):
+    if not set_approved(filename, True, actor=actor):
         raise HTTPException(status_code=404, detail="document not found")
+    logger.info(f"{actor} approved {filename!r}")
     return {"filename": filename, "approved": True}
 
 
 @app.post("/documents/{filename}/unapprove")
-def unapprove(filename: str):
-    found = set_approved(filename, False)
-    if not found:
+def unapprove(filename: str, actor: str = Depends(reviewer)):
+    if not set_approved(filename, False, actor=actor):
         raise HTTPException(status_code=404, detail="document not found")
+    logger.info(f"{actor} revoked the approval of {filename!r}")
     return {"filename": filename, "approved": False}
 
 
 @app.post("/documents/{filename}/retire")
-def retire(filename: str, request: Request):
+def retire(filename: str, request: Request, actor: str = Depends(reviewer)):
     """Postgres first, then the document's chunks leave the index: it stops answering from the next question.
 
     In that order because each question's governance read drops a retired document's chunks anyway: if removing
     them failed, answers would still be right, and retiring again is safe. Deleting them matters all the same: left
     in the index, they would still take places in a question's top 5.
     """
-    if not retire_document(filename):
+    if not retire_document(filename, actor=actor):
         raise HTTPException(status_code=404, detail="document not found")
     state = request.app.state
     removed = remove_from_index(state.collection, filename)
     state.indexed_documents.discard(filename)
     # One that failed to index at startup is no longer expected in the index, so /health stops reporting it
     state.failed_documents = [failure for failure in state.failed_documents if failure["filename"] != filename]
-    logger.info(f"retired {filename!r}: {removed} chunks removed from the index")
+    logger.info(f"{actor} retired {filename!r}: {removed} chunks removed from the index")
     return {"filename": filename, "retired": True}
 
 
 @app.post("/documents/{filename}/reinstate")
-def reinstate(filename: str, request: Request):
+def reinstate(filename: str, request: Request, actor: str = Depends(reviewer)):
     """Bring a retired document back into the index, unapproved: it needs a fresh approval (design principle 6).
 
     A plain `def`, like /upload, and for the same reason: a document whose vectors were never stored is embedded
@@ -285,12 +357,12 @@ def reinstate(filename: str, request: Request):
     if not UPLOAD_LOCK.acquire(blocking=False):
         raise indexing_busy()
     try:
-        return process_reinstate(request.app.state, filename)
+        return process_reinstate(request.app.state, filename, actor)
     finally:
         UPLOAD_LOCK.release()
 
 
-def process_reinstate(state: State, filename: str) -> dict:
+def process_reinstate(state: State, filename: str, actor: str) -> dict:
     """Check, index the stored text, then one transaction: active and unapproved. A failure changes nothing.
 
     Indexed first, committed second, the reverse of an upload: until the commit the row still says retired, so a
@@ -314,14 +386,14 @@ def process_reinstate(state: State, filename: str) -> dict:
             logger.info(f"embedding {filename!r} again: no stored vectors match its chunks")
             embeddings = embed(chunks)
         index_document(state.collection, filename, chunks, embeddings)
-        stored = reinstate_document(doc["id"], chunk_rows(filename, chunks, embeddings))
+        stored = reinstate_document(doc["id"], chunk_rows(filename, chunks, embeddings), actor=actor)
     except Exception:
         # Whatever failed, the document must stay as it was: retired, and out of the index.
         logger.exception(f"reinstating {filename!r} failed; taking its chunks out of the index again")
         remove_from_index(state.collection, filename)
         raise HTTPException(status_code=500, detail=REINSTATE_FAILED)
     state.indexed_documents.add(filename)
-    logger.info(f"reinstated {filename!r}, unapproved: {len(chunks)} chunks indexed in "
+    logger.info(f"{actor} reinstated {filename!r}, unapproved: {len(chunks)} chunks indexed in "
                 f"{time.perf_counter() - started:.1f} s, {stored} vectors stored")
     return {"filename": filename, "retired": False, "approved": False, "chunks": len(chunks)}
 
@@ -330,3 +402,11 @@ def process_reinstate(state: State, filename: str) -> dict:
 def audit():
     log = read_log_db()
     return {"count": len(log), "entries": log}
+
+
+@app.get("/governance-events")
+def governance_events(filename: str | None = None):
+    """Who changed a document's governance, when, and its state before and after, newest first; every document's
+    without `filename`. Public, like /audit, because this is a demo (readme.md, the security note)."""
+    events = read_governance_events(filename)
+    return {"count": len(events), "events": events}

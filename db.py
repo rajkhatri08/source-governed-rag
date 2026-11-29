@@ -74,6 +74,22 @@ class DocumentChunk(Base):
     created_at = Column(DateTime(timezone=True), nullable=False)
 
 
+class GovernanceEvent(Base):
+    """From P1.2: one governance change: who made it, what it was, when, and the document's state before and after.
+
+    Append-only: no code updates or deletes a row, and migration 0005's triggers make Postgres refuse to.
+    """
+    __tablename__ = "governance_events"
+
+    id = Column(Integer, primary_key=True)
+    created_at = Column(DateTime(timezone=True), nullable=False)  # UTC
+    actor = Column(String(100), nullable=False)  # the reviewer's name in REVIEWER_TOKENS, or the script that did it
+    action = Column(String(20), nullable=False)  # approve, unapprove, retire or reinstate
+    filename = Column(String(200), nullable=False, index=True)
+    before = Column(Text, nullable=False)  # JSON: governance_of(document) before the change
+    after = Column(Text, nullable=False)  # JSON: the same, after it
+
+
 class DuplicateDocument(Exception):
     """Postgres refused the insert: a document with this filename already exists."""
 
@@ -170,28 +186,57 @@ def read_governance(filenames: list[str]) -> dict[str, dict]:
         session.close()
 
 
-def set_approved(filename, approved):
-    session = Session()
-    doc = session.query(Document).filter(Document.filename == filename).first()
-    if doc:
-        doc.approved = approved
-        session.commit()
-    session.close()
-    return doc is not None
+def governance_of(doc: Document) -> dict:
+    """A document's governance state, as a governance event records it before and after a change."""
+    return {"approved": doc.approved, "retired": doc.retired, "review_date": doc.review_date}
 
 
-def retire_document(filename: str) -> bool:
-    """Mark a document retired; False if there is no such document. Its row, text and stored vectors stay.
+def record_event(session, *, actor: str, action: str, doc: Document, before: dict) -> None:
+    """Add the event for a change made in `session`: it is committed with the change, or not at all.
 
-    The only way back is reinstate_document, which also resets the approval: a document returns unapproved.
+    `doc` is the changed document, so its state now is the event's `after`.
+    """
+    session.add(GovernanceEvent(created_at=datetime.now(timezone.utc), actor=actor, action=action,
+                                filename=doc.filename, before=json.dumps(before),
+                                after=json.dumps(governance_of(doc))))
+
+
+def set_approved(filename: str, approved: bool, *, actor: str) -> bool:
+    """Approve or revoke a document and record who did it, in one transaction; False if there is no such document.
+
+    The row stays locked until the commit (FOR UPDATE): a second change to the same document waits for this one, so
+    each event's `before` is exactly the state the change before it left.
     """
     session = Session()
     try:
-        doc = session.query(Document).filter(Document.filename == filename).first()
-        if doc:
-            doc.retired = True
-            session.commit()
-        return doc is not None
+        doc = session.query(Document).filter(Document.filename == filename).with_for_update().first()
+        if doc is None:
+            return False
+        before = governance_of(doc)
+        doc.approved = approved
+        record_event(session, actor=actor, action="approve" if approved else "unapprove", doc=doc, before=before)
+        session.commit()
+        return True
+    finally:
+        session.close()
+
+
+def retire_document(filename: str, *, actor: str) -> bool:
+    """Mark a document retired and record who did it, in one transaction; False if there is no such document.
+
+    Its row, text and stored vectors stay. The only way back is reinstate_document, which also resets the approval:
+    a document returns unapproved. Locked as set_approved locks.
+    """
+    session = Session()
+    try:
+        doc = session.query(Document).filter(Document.filename == filename).with_for_update().first()
+        if doc is None:
+            return False
+        before = governance_of(doc)
+        doc.retired = True
+        record_event(session, actor=actor, action="retire", doc=doc, before=before)
+        session.commit()
+        return True
     finally:
         session.close()
 
@@ -208,16 +253,19 @@ def read_document(filename: str) -> dict | None:
         session.close()
 
 
-def reinstate_document(document_id: int, chunks: list[dict]) -> int:
-    """Make a retired document active again, unapproved, storing any of its chunks' vectors not yet stored.
+def reinstate_document(document_id: int, chunks: list[dict], *, actor: str) -> int:
+    """Make a retired document active again, unapproved, store any of its chunks' vectors not yet stored, and record
+    who did it.
 
     Unapproved, because a document coming back needs a fresh approval (design principle 6). `chunks` are its
     document_chunks rows (pipeline.chunk_rows); one already stored for its model is left as it is. Returns how
-    many rows it stored. One transaction: if anything fails, closing the session without a commit undoes it all.
+    many rows it stored. One transaction: if anything fails, closing the session without a commit undoes it all, the
+    event included. Locked as set_approved locks.
     """
     session = Session()
     try:
-        doc = session.query(Document).filter(Document.id == document_id).one()
+        doc = session.query(Document).filter(Document.id == document_id).with_for_update().one()
+        before = governance_of(doc)
         doc.retired = False
         doc.approved = False
         stored = {(chunk_id, model) for chunk_id, model in session.query(
@@ -225,8 +273,24 @@ def reinstate_document(document_id: int, chunks: list[dict]) -> int:
         missing = [chunk for chunk in chunks if (chunk["chunk_id"], chunk["embedding_model"]) not in stored]
         now = datetime.now(timezone.utc)
         session.add_all([DocumentChunk(document_id=document_id, created_at=now, **chunk) for chunk in missing])
+        record_event(session, actor=actor, action="reinstate", doc=doc, before=before)
         session.commit()
         return len(missing)
+    finally:
+        session.close()
+
+
+def read_governance_events(filename: str | None = None) -> list[dict]:
+    """Governance changes, newest first: one document's, or every document's. Times are UTC."""
+    session = Session()
+    try:
+        query = session.query(GovernanceEvent)
+        if filename is not None:
+            query = query.filter(GovernanceEvent.filename == filename)
+        return [{"id": e.id, "timestamp": e.created_at.astimezone(timezone.utc).isoformat(), "actor": e.actor,
+                 "action": e.action, "filename": e.filename, "before": json.loads(e.before),
+                 "after": json.loads(e.after)}
+                for e in query.order_by(GovernanceEvent.id.desc()).all()]
     finally:
         session.close()
 

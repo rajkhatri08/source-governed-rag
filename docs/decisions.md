@@ -802,3 +802,98 @@ Commits: the P1.1 commit in each repo. Eval run: `evals/results/2026-11-28-p1.1.
   7. `/audit` rows carry `approved` and `review_date` per chunk, and the "answered:" log lines `governance`.
 
   Afterwards (read-only check), the local database's governance is as before, except that `ship check (1).txt` now has its vector stored.
+
+## 29 Nov 2026 · P1.2: reviewer tokens for governance changes, an append-only governance history, an upload limit
+
+Commits: the P1.2 commit in the backend; the dashboard is unchanged (its reviewer sign-in is P1.3). Migration `0005`.
+
+**Context.**
+- **Anyone with the URL could approve, revoke, retire or reinstate a document.** Upload matters too: an unapproved document that a question retrieves vetoes the answer to BRONZE.
+- **Nothing recorded who changed governance, or when.** `documents` holds only the current state.
+- **Uploads had no limit** beyond one at a time.
+
+**Decision.**
+- **Reviewer tokens** (`auth.py`). `REVIEWER_TOKENS` holds `name:token` pairs, comma-separated. Each token comes from `secrets.token_urlsafe(32)` and is named after its holder, because the name is what the history records.
+  - **Refused at startup:** an entry that isn't `name:token`, a name over 100 characters (the column's width), a token under 32 characters, and a repeated name or token. The error names the entry by position and never quotes it.
+  - **Checking a token:** `reviewer_for` compares it with every configured token using `secrets.compare_digest`, without stopping at a match, so the time taken says nothing about how much of a token is right. The comparison is on bytes: `compare_digest` refuses non-ASCII text, so a crafted header would otherwise be a 500.
+- **The four governance routes depend on `api.reviewer`.** It reads `Authorization: Bearer <token>` through `HTTPBearer(auto_error=False)`, which also gives `/docs` its Authorize button.
+  - A missing token, a wrong one, another scheme and none configured all get one answer: 401 "a reviewer token is required", with `WWW-Authenticate: Bearer`.
+  - It comes before the route reads anything, so an unknown filename gets 401, not 404.
+  - It is logged with the method and path, never the token.
+- **A malformed `REVIEWER_TOKENS` means no reviewers, not no service** (Raj's call). Startup logs an error, every change gets 401, and the site goes on answering questions. If it stopped the app instead, a typo at Ship 2 would fail the deploy and leave Render on the previous code, which has no login at all.
+- **The history, `governance_events`** (migration `0005`): `created_at` (UTC), `actor`, `action`, `filename`, and `before` and `after` as JSON text, holding `approved`, `retired` and `review_date`.
+  - **One transaction:** `db.record_event` adds the event inside the change's own transaction, in `set_approved`, `retire_document` and `reinstate_document`. Neither the change nor its record can exist without the other.
+  - **A row lock:** each writer locks the row (`with_for_update()`) until its commit, so if two changes to one document coincide, the second waits, and each `before` is the state the first left.
+  - **What is recorded:** a change that changes nothing (approving an approved document) is recorded, as an action someone took. One refused (401, 404, 409, 503) or failed (500, rolled back) is not.
+  - **Scripts:** `backfill_content.py --retire-unfillable` records its retirements, as actor `backfill_content.py`. `seed_eval_db.py` records nothing: it resets a fixture database.
+- **Append-only, enforced by Postgres.** Two triggers refuse `UPDATE`, `DELETE` and `TRUNCATE` on the table, with "governance_events is append-only: … refused".
+  - `TRUNCATE` was added at Raj's request, and its test runs on `compliance_test` inside a savepoint, with his go-ahead.
+  - The message is joined with `||`, not `RAISE`'s `%` placeholder. SQLAlchemy doubles every `%` for the database driver, and `alembic upgrade --sql` printed a `%%`, which `RAISE` reads differently.
+- **`GET /governance-events?filename=…`:** newest first, every document's without `filename`. It is public, like `/audit`.
+- **Upload stays open, limited per address.** Each client address may upload 10 times in any rolling hour; the 11th gets 429 with `Retry-After`.
+  - **What counts:** rejected files count, because checking them cost something. A 429 itself doesn't.
+  - **Where it's kept:** `app.state.recent_uploads`, touched only while `UPLOAD_LOCK` is held, so it needs no lock of its own.
+  - **The address** is the one uvicorn reports, `request.client.host`. uvicorn trusts `X-Forwarded-For` only from `FORWARDED_ALLOW_IPS`, which defaults to `127.0.0.1`. On Render that would be the proxy's address, one for every visitor.
+  - **Ship 2 sets `FORWARDED_ALLOW_IPS=*` on Render** (Raj's call). One shared allowance of 10 uploads an hour could block a management demo where several people try their own PDFs. A forged address only buys more unapproved uploads, which the lock and the size and chunk limits already bound.
+- **Ship 2's tokens are named after their holders,** `raj` and one for Raj's referrer, not `demo`, so the history says who changed what.
+
+**Alternatives considered.**
+- **FastAPI's own 401 (`auto_error=True`).** It answers a missing header with "Not authenticated", but a wrong token still needs our own 401: two messages for one condition.
+- **Stopping the app on a malformed `REVIEWER_TOKENS`,** as a bad `MAX_UPLOAD_CHUNKS` does. A bad chunk limit has no safe fallback. "No reviewers" is a safe state already, and a stop would keep the old, unauthenticated code running on Render.
+- **The event in its own transaction, after the change.** A failure between the two would leave a change with no record. A deliberate break of exactly that fails the one-transaction test.
+- **`JSONB` for `before` and `after`.** It is queryable, but `audit_log` keeps its JSON as text, and nothing queries inside these.
+- **Not recording a change that changes nothing.** The history would no longer show every action a reviewer took.
+- **Recording uploads as events.** An upload isn't a governance change: it always starts unapproved. Its event would put a visitor's address into a public history.
+- **Reading `X-Forwarded-For` in the app.** It would duplicate uvicorn's handling with the same trust question. `FORWARDED_ALLOW_IPS` keeps proxy trust in uvicorn's configuration.
+- **One limit for all uploads together.** It can't be dodged by forging an address, but a single visitor could use it up for everyone: Raj's demo case above.
+
+**Consequences and limitations.**
+- **The tokens are static shared secrets:** no expiry and no roles. Any reviewer may make any change, and replacing a token means changing `REVIEWER_TOKENS` and restarting. Production would use single sign-on (OIDC) with roles and short-lived tokens. From P1.3 the dashboard keeps a token in the browser's session storage.
+- **Reads are public,** the audit log's questions and the history's reviewer names included, because this is a demo (`readme.md`, the security note).
+- **The upload limit lives in memory.** A restart or Render's sleep resets it.
+  - **On Render, per visitor only with `FORWARDED_ALLOW_IPS=*`.** Render's handling of an `X-Forwarded-For` value the visitor sends is unconfirmed: its staff wrote in 2021 that the first entry is the client's own; a user reported in 2024 that a visitor-supplied value is kept.
+  - **Trusting the header from any peer is safe only because Render's proxy is the only way in.**
+  - **Nothing limits `/query`,** where each question costs a model call.
+- **The history is append-only up to the database's owner,** who could drop the triggers. `alembic check` doesn't see triggers, so only `test_db.py` pins them.
+- **The row lock under truly concurrent changes is untested:** each test sees one connection.
+- **An event by `backfill_content.py`** names the script, not the person who ran it.
+- **Locally, until P1.3,** the dashboard's Approve, Revoke and Retire buttons send no token and don't check the response, so they fail silently. `/docs` works.
+- **The Ship 2 order:**
+  1. Migrate Neon to `0005` before the backend deploys: without the table, every governance change returns 500. The running code ignores the new table.
+  2. Set `REVIEWER_TOKENS` and `FORWARDED_ALLOW_IPS` on Render.
+  3. Ship P1.3 with this.
+
+**How it was verified.**
+- **pytest:** 330 passed against `compliance_test`, against 280 before. The 50 new tests:
+  - **The token rules:** 20 in `test_auth.py`.
+  - **The 401s:** 16, every governance route against no token, a wrong one, another scheme and an empty one, with the database never touched.
+  - **Around them:** no tokens configured, the refusal's log line, and the CORS preflight for `Authorization`, which the dashboard needs in P1.3.
+  - **The upload limit,** including a second address through the test client's `client=`.
+  - **The history:** each change under its reviewer, read back from `/governance-events`; a refused change recording nothing; the one-transaction test; and the three triggers.
+- **Four deliberate breaks, each caught.** A throwaway plugin replaced one function per run:
+  - authentication accepting any token → 21 tests fail;
+  - the change and its event in two transactions → 1, the transaction test;
+  - no event recorded → 7;
+  - the upload limit never refusing → 3.
+- **The migration:**
+  - `compliance_test`, `compliance` and `compliance_eval` are at `0005`, and `alembic check` is clean on each.
+  - `alembic upgrade 0004:0005 --sql` prints the table, the index, the function and both triggers, with no `%` left in `RAISE`.
+  - The trigger tests got the trigger's own message for `UPDATE`, `DELETE` and `TRUNCATE`, and the event was unchanged afterwards.
+- **The real startup on the development database,** through `TestClient` with its lifespan:
+  - `REVIEWER_TOKENS` isn't set there, and startup warned that every change will be refused;
+  - an approve without a token got 401 with `WWW-Authenticate: Bearer`, and was logged;
+  - `/governance-events` came back empty;
+  - the OpenAPI schema carries the bearer scheme.
+- **No eval run:** nothing on the question path changed.
+- **By hand (Raj), on the local database, with his own token in `.env`: all six checks passed.**
+  1. Startup logged one reviewer token.
+  2. In `/docs`, approving `draft_ai_policy.txt` without Authorize → 401.
+  3. With his token → 200, and unapproving it → 200, which left the draft unapproved as before.
+  4. `/governance-events?filename=draft_ai_policy.txt` → both changes, by `raj`, with their before and after states.
+  5. A wrong token → 401.
+  6. In pgAdmin, `UPDATE governance_events SET actor = …` → refused: "governance_events is append-only: UPDATE refused".
+
+  Afterwards (read-only check), the local history holds exactly those two events, the first still naming `raj`.
+- **The research behind the address question:**
+  - uvicorn's proxy handling, read in its installed source;
+  - Render's, from [its feedback page](https://feedback.render.com/features/p/send-the-correct-xforwardedfor): the 2021 staff reply and a 2024 user's test. A community thread on it didn't load.

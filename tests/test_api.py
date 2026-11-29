@@ -20,6 +20,12 @@ from upload import MAX_CHUNKS, MAX_PAGES, MAX_UPLOAD_BYTES
 FIELDS = {"owner": "Operations", "version": "1.0", "review_date": "2027-01-15"}
 VECTOR = [0.5, 0.25]  # what fake_embed gives every text
 DASHBOARD = "https://compliance-dashboard-omega-amber.vercel.app"  # an origin CORSMiddleware allows
+# Fake reviewer tokens, the length secrets.token_urlsafe(32) gives: the tests never see a real one
+RAJ_TOKEN = "test-token-raj-0123456789abcdefghijklmnopq"
+SECOND_TOKEN = "test-token-reviewer2-0123456789abcdefghijk"
+REVIEWERS = {"raj": RAJ_TOKEN, "reviewer2": SECOND_TOKEN}  # what startup reads from REVIEWER_TOKENS
+AS_RAJ = {"Authorization": f"Bearer {RAJ_TOKEN}"}
+AS_SECOND = {"Authorization": f"Bearer {SECOND_TOKEN}"}
 
 
 class FakeIndex:
@@ -42,7 +48,7 @@ def app_state(monkeypatch) -> State:
     its own back afterwards.
     """
     state = State({"collection": FakeIndex(), "client": None, "indexed_documents": {"gdpr_ch3.txt"},
-                   "failed_documents": []})
+                   "failed_documents": [], "reviewers": REVIEWERS, "recent_uploads": {}})
     monkeypatch.setattr(api.app, "state", state)
     monkeypatch.setattr(api, "database_reachable", lambda: True)
     monkeypatch.setattr(api, "document_exists", lambda filename: False)
@@ -154,9 +160,81 @@ def test_a_second_upload_while_one_is_being_indexed_is_refused_with_503(client, 
 def test_a_reinstate_while_another_document_is_being_indexed_is_503_before_anything_is_read(client, monkeypatch):
     monkeypatch.setattr(api, "read_document", must_not_be_called)
     with api.UPLOAD_LOCK:  # as if an upload or another reinstate were being processed
-        response = client.post("/documents/policy.txt/reinstate")
+        response = client.post("/documents/policy.txt/reinstate", headers=AS_RAJ)
     assert response.status_code == 503
     assert response.json() == {"detail": BUSY}
+
+
+GOVERNANCE_CHANGES = ["approve", "unapprove", "retire", "reinstate"]
+
+
+@pytest.mark.parametrize("action", GOVERNANCE_CHANGES)
+@pytest.mark.parametrize("headers", [
+    {}, {"Authorization": "Bearer a-wrong-token"}, {"Authorization": f"Basic {RAJ_TOKEN}"}, {"Authorization": "Bearer"},
+], ids=["no token", "a wrong token", "another scheme", "an empty token"])
+def test_a_governance_change_without_a_valid_reviewer_token_is_401_before_anything_is_read(client, monkeypatch,
+                                                                                           action, headers):
+    for name in ("set_approved", "retire_document", "read_document", "remove_from_index"):
+        monkeypatch.setattr(api, name, must_not_be_called)
+    response = client.post(f"/documents/policy.txt/{action}", headers=headers)
+    assert response.status_code == 401
+    assert response.json() == {"detail": "a reviewer token is required"}
+    assert response.headers["www-authenticate"] == "Bearer"
+
+
+def test_with_reviewer_tokens_unset_or_malformed_every_governance_change_is_401(client, monkeypatch, app_state):
+    app_state.reviewers = {}  # what startup keeps when REVIEWER_TOKENS is unset, or malformed
+    monkeypatch.setattr(api, "set_approved", must_not_be_called)
+    assert client.post("/documents/policy.txt/approve", headers=AS_RAJ).status_code == 401
+
+
+def test_a_refused_change_is_logged_without_the_token_that_was_sent(client, caplog):
+    client.post("/documents/policy.txt/approve", headers={"Authorization": "Bearer a-guessed-token"})
+    assert "refused POST '/documents/policy.txt/approve': no valid reviewer token" in caplog.text
+    assert "a-guessed-token" not in caplog.text
+
+
+def test_the_dashboard_may_send_a_token_and_can_read_a_401(client):
+    # Before sending an Authorization header, a browser asks the API whether it may (a CORS preflight)
+    preflight = client.options("/documents/policy.txt/approve", headers={
+        "Origin": DASHBOARD, "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "authorization"})
+    assert preflight.status_code == 200
+    assert "authorization" in preflight.headers["access-control-allow-headers"].lower()
+    refused = client.post("/documents/policy.txt/approve", headers={"Origin": DASHBOARD})
+    assert refused.status_code == 401
+    assert refused.headers["access-control-allow-origin"] == DASHBOARD
+
+
+def test_past_the_hourly_upload_limit_an_address_gets_429_and_another_address_still_uploads(client, monkeypatch):
+    monkeypatch.setattr(api, "UPLOADS_PER_HOUR", 2)
+    monkeypatch.setattr(api, "insert_document", lambda **row: 41)
+    monkeypatch.setattr(api, "index_document", lambda collection, filename, chunks, embeddings: None)
+    assert upload(client, "a.txt", b"Section 1. Scope").status_code == 200
+    assert upload(client, "b.txt", b"Section 1. Scope").status_code == 200
+    refused = upload(client, "c.txt", b"Section 1. Scope")
+    assert refused.status_code == 429
+    assert refused.json() == {"detail": "too many uploads from this address: at most 2 an hour; please try again later"}
+    assert 0 < int(refused.headers["retry-after"]) <= api.HOUR
+    elsewhere = TestClient(api.app, client=("203.0.113.9", 50000))  # another visitor (an address kept for examples)
+    assert upload(elsewhere, "c.txt", b"Section 1. Scope").status_code == 200
+
+
+def test_a_rejected_upload_counts_toward_the_limit_but_one_refused_by_it_does_not(client, monkeypatch, app_state):
+    monkeypatch.setattr(api, "UPLOADS_PER_HOUR", 1)
+    assert upload(client, "a.exe", b"MZ").status_code == 400  # rejected, but checking it cost something: counted
+    assert upload(client, "policy.txt", b"Section 1. Scope").status_code == 429
+    assert len(app_state.recent_uploads["testclient"]) == 1  # the 429 cost nothing: not counted
+
+
+def test_each_upload_stops_counting_an_hour_after_it_was_made(monkeypatch):
+    monkeypatch.setattr(api, "UPLOADS_PER_HOUR", 2)
+    recent = {}
+    assert api.upload_retry_after(recent, "a", 0.0) is None
+    assert api.upload_retry_after(recent, "a", 600.0) is None
+    assert api.upload_retry_after(recent, "a", 1200.0) == 2401  # the first one leaves the hour at 3600 s
+    assert api.upload_retry_after(recent, "a", 3600.0) is None  # and now it has
+    assert api.upload_retry_after(recent, "b", 3600.0) is None  # another address counts its own
 
 
 def test_a_name_that_already_exists_is_409_before_anything_is_embedded(client, monkeypatch):
@@ -289,7 +367,8 @@ def test_startup_stops_if_the_database_never_answers(monkeypatch):
 
 @pytest.fixture
 def stored_client(database, monkeypatch) -> TestClient:
-    state = State({"collection": new_index(), "client": None, "indexed_documents": set(), "failed_documents": []})
+    state = State({"collection": new_index(), "client": None, "indexed_documents": set(), "failed_documents": [],
+                   "reviewers": REVIEWERS, "recent_uploads": {}})
     monkeypatch.setattr(api.app, "state", state)
     monkeypatch.setattr(api, "embed", fake_embed)
     return TestClient(api.app)
@@ -314,7 +393,7 @@ def store_policy(approved: bool) -> None:
     insert_document(filename="policy.txt", owner="Operations", version="1.0", review_date=FAR_AHEAD,
                     content=POLICY_TEXT, content_sha256=content_hash(POLICY_TEXT), chunks=[])
     if approved:
-        set_approved("policy.txt", True)
+        set_approved("policy.txt", True, actor="raj")
 
 
 def test_an_upload_is_stored_with_its_vectors_and_listed_unapproved(stored_client, database):
@@ -355,9 +434,11 @@ def test_if_indexing_fails_the_row_and_its_chunks_are_removed(stored_client, mon
 def test_approve_and_unapprove_change_the_listed_state(stored_client):
     name = "Retention Policy v2.txt"  # with spaces, sent encoded, as the dashboard's encodeURIComponent sends it
     assert upload(stored_client, name, b"Section 1. Scope").status_code == 200
-    assert stored_client.post(f"/documents/{quote(name)}/approve").json() == {"filename": name, "approved": True}
+    approved = stored_client.post(f"/documents/{quote(name)}/approve", headers=AS_RAJ)
+    assert approved.json() == {"filename": name, "approved": True}
     assert listed(stored_client)[name]["approved"] is True
-    assert stored_client.post(f"/documents/{quote(name)}/unapprove").json() == {"filename": name, "approved": False}
+    revoked = stored_client.post(f"/documents/{quote(name)}/unapprove", headers=AS_RAJ)
+    assert revoked.json() == {"filename": name, "approved": False}
     assert listed(stored_client)[name]["approved"] is False
 
 
@@ -369,7 +450,8 @@ def indexed_sources(client: TestClient) -> list[str]:
 def test_retire_marks_the_document_retired_and_takes_only_its_chunks_out_of_the_index_at_once(stored_client):
     assert upload(stored_client, "policy.txt", b"Section 1. Scope").status_code == 200
     assert upload(stored_client, "other.txt", b"Section 1. Another scope").status_code == 200
-    assert stored_client.post("/documents/policy.txt/retire").json() == {"filename": "policy.txt", "retired": True}
+    retired = stored_client.post("/documents/policy.txt/retire", headers=AS_RAJ)
+    assert retired.json() == {"filename": "policy.txt", "retired": True}
     assert listed(stored_client)["policy.txt"]["retired"] is True
     assert indexed_sources(stored_client) == ["other.txt"]
     health = stored_client.get("/health").json()
@@ -380,15 +462,40 @@ def test_retiring_a_document_that_failed_to_index_at_startup_clears_it_from_heal
     store_policy(approved=False)
     stored_client.app.state.failed_documents = [{"filename": "policy.txt", "reason": "no stored content"}]
     assert stored_client.get("/health").json()["status"] == "degraded"
-    assert stored_client.post("/documents/policy.txt/retire").status_code == 200
+    assert stored_client.post("/documents/policy.txt/retire", headers=AS_RAJ).status_code == 200
     assert stored_client.get("/health").json()["status"] == "ok"
 
 
 @pytest.mark.parametrize("action", ["approve", "unapprove", "retire", "reinstate"])
 def test_a_governance_change_to_an_unknown_document_is_404(stored_client, action):
-    response = stored_client.post(f"/documents/nothing.txt/{action}")
+    response = stored_client.post(f"/documents/nothing.txt/{action}", headers=AS_RAJ)
     assert response.status_code == 404
     assert response.json() == {"detail": "document not found"}
+
+
+def test_each_change_is_recorded_under_the_reviewer_whose_token_made_it(stored_client):
+    assert upload(stored_client, "policy.txt", POLICY_TEXT.encode(), review_date=FAR_AHEAD).status_code == 200
+    assert upload(stored_client, "other.txt", b"Section 1. Another scope", review_date=FAR_AHEAD).status_code == 200
+    assert stored_client.post("/documents/policy.txt/approve", headers=AS_RAJ).status_code == 200
+    assert stored_client.post("/documents/other.txt/approve", headers=AS_SECOND).status_code == 200
+    assert stored_client.post("/documents/policy.txt/retire", headers=AS_SECOND).status_code == 200
+    history = stored_client.get("/governance-events", params={"filename": "policy.txt"}).json()
+    assert history["count"] == 2
+    assert [(e["action"], e["actor"]) for e in history["events"]] == [("retire", "reviewer2"), ("approve", "raj")]
+    retired = history["events"][0]
+    assert (retired["before"], retired["after"]) == ({"approved": True, "retired": False, "review_date": FAR_AHEAD},
+                                                     {"approved": True, "retired": True, "review_date": FAR_AHEAD})
+    everything = stored_client.get("/governance-events").json()["events"]  # every document's, newest first
+    assert [(e["filename"], e["action"]) for e in everything] == [
+        ("policy.txt", "retire"), ("other.txt", "approve"), ("policy.txt", "approve")]
+
+
+def test_a_refused_change_records_nothing(stored_client):
+    store_policy(approved=False)
+    assert stored_client.post("/documents/nothing.txt/approve", headers=AS_RAJ).status_code == 404
+    assert stored_client.post("/documents/policy.txt/approve").status_code == 401  # no token
+    assert stored_client.post("/documents/policy.txt/reinstate", headers=AS_RAJ).status_code == 409  # not retired
+    assert stored_client.get("/governance-events").json() == {"count": 0, "events": []}
 
 
 def test_an_answered_question_is_audited_with_the_chunk_it_used_and_its_state(stored_client):
@@ -432,15 +539,15 @@ def test_approve_revoke_retire_and_reinstate_each_change_the_next_answer_without
     assert upload(stored_client, "policy.txt", POLICY_TEXT.encode(), review_date=FAR_AHEAD).status_code == 200
     first = ask()
     assert (first["tier"], first["reason"]) == ("BRONZE", "source not approved: policy.txt")  # uploads start unapproved
-    stored_client.post("/documents/policy.txt/approve")
+    stored_client.post("/documents/policy.txt/approve", headers=AS_RAJ)
     assert ask()["tier"] == "GOLD"
-    stored_client.post("/documents/policy.txt/unapprove")
+    stored_client.post("/documents/policy.txt/unapprove", headers=AS_RAJ)
     assert ask()["tier"] == "BRONZE"
-    stored_client.post("/documents/policy.txt/retire")
+    stored_client.post("/documents/policy.txt/retire", headers=AS_RAJ)
     after_retire = ask()
     assert (after_retire["reason"], after_retire["sources"]) == ("no relevant source in the corpus", [])
     assert stored_client.get("/health").json()["chunks_indexed"] == 0
-    reinstated = stored_client.post("/documents/policy.txt/reinstate").json()
+    reinstated = stored_client.post("/documents/policy.txt/reinstate", headers=AS_RAJ).json()
     assert reinstated == {"filename": "policy.txt", "retired": False, "approved": False, "chunks": 1}
     back = ask()
     assert (back["tier"], back["reason"], back["sources"]) == ("BRONZE", "source not approved: policy.txt",
@@ -459,7 +566,7 @@ def store_retired(filename: str, content: str | None) -> None:
 
 def test_reinstating_a_document_that_is_not_retired_is_409_and_keeps_its_approval(stored_client):
     store_policy(approved=True)
-    response = stored_client.post("/documents/policy.txt/reinstate")
+    response = stored_client.post("/documents/policy.txt/reinstate", headers=AS_RAJ)
     assert response.status_code == 409
     assert response.json() == {"detail": "document is not retired"}
     assert listed(stored_client)["policy.txt"]["approved"] is True
@@ -467,7 +574,7 @@ def test_reinstating_a_document_that_is_not_retired_is_409_and_keeps_its_approva
 
 def test_a_retired_document_without_stored_text_cant_be_reinstated(stored_client):
     store_retired("lost.txt", content=None)
-    response = stored_client.post("/documents/lost.txt/reinstate")
+    response = stored_client.post("/documents/lost.txt/reinstate", headers=AS_RAJ)
     assert response.status_code == 409
     assert response.json() == {"detail": "document has no stored text, so it can't be reinstated"}
     assert listed(stored_client)["lost.txt"]["retired"] is True
@@ -476,16 +583,17 @@ def test_a_retired_document_without_stored_text_cant_be_reinstated(stored_client
 def test_reinstating_a_document_retired_with_its_vectors_uses_them_and_embeds_nothing(stored_client, monkeypatch,
                                                                                       database):
     assert upload(stored_client, "policy.txt", POLICY_TEXT.encode()).status_code == 200
-    assert stored_client.post("/documents/policy.txt/retire").status_code == 200  # retire leaves the vectors
+    # Retire leaves the stored vectors in place
+    assert stored_client.post("/documents/policy.txt/retire", headers=AS_RAJ).status_code == 200
     monkeypatch.setattr(api, "embed", must_not_be_called)
-    assert stored_client.post("/documents/policy.txt/reinstate").status_code == 200
+    assert stored_client.post("/documents/policy.txt/reinstate", headers=AS_RAJ).status_code == 200
     assert indexed_sources(stored_client) == ["policy.txt"]
     assert chunks_stored(database) == 1  # none stored twice
 
 
 def test_reinstating_a_document_whose_vectors_were_never_stored_embeds_and_stores_them(stored_client, database):
     store_retired("policy.txt", content=POLICY_TEXT)
-    assert stored_client.post("/documents/policy.txt/reinstate").status_code == 200
+    assert stored_client.post("/documents/policy.txt/reinstate", headers=AS_RAJ).status_code == 200
     assert indexed_sources(stored_client) == ["policy.txt"]
     assert chunks_stored(database) == 1  # so the next start reads it instead of embedding it again
     document = listed(stored_client)["policy.txt"]
@@ -500,7 +608,7 @@ def test_if_reinstating_fails_the_document_stays_retired_and_out_of_the_index(st
         raise OperationalError("UPDATE documents ...", {}, Exception("connection lost"))
 
     monkeypatch.setattr(api, "reinstate_document", commit_fails)  # fails after the chunks were indexed
-    response = stored_client.post("/documents/policy.txt/reinstate")
+    response = stored_client.post("/documents/policy.txt/reinstate", headers=AS_RAJ)
     assert response.status_code == 500
     assert response.json() == {"detail": "reinstating the document failed, so nothing was changed; please try again"}
     assert listed(stored_client)["policy.txt"]["retired"] is True

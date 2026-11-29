@@ -70,7 +70,10 @@ def main() -> None:
             elif row.retired:
                 print(f"  skipped  {row.filename}: {reason} (already retired)")
             elif args.retire_unfillable:
+                before = db.governance_of(row)
                 row.retired = True
+                # A governance change like any other: recorded in the same transaction, named after this script
+                db.record_event(session, actor="backfill_content.py", action="retire", doc=row, before=before)
                 print(f"  retired  {row.filename}: {reason}")
             else:
                 print(f"  can't fill {row.filename}: {reason} (still active: --retire-unfillable retires it)")

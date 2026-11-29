@@ -67,8 +67,9 @@ A chunk's id is `{filename}::{position}::{first 12 characters of the SHA-256 of 
 | `retrieve.py` | The one embedding model; build the vector index, embed, search, add to a live index; content-derived chunk ids |
 | `generate.py` | Prompt construction, the Gemini client (with a timeout) and the model call |
 | `govern.py` | The refusal check, approval and review-date checks (fail closed), warnings and tier classification |
-| `db.py` | SQLAlchemy models, audit log, documents and their governance (read for every question), retire and reinstate |
-| `api.py` | FastAPI endpoints |
+| `db.py` | SQLAlchemy models, audit log, documents and their governance (read for every question), retire and reinstate, the governance history |
+| `auth.py` | Reviewer tokens: reading `REVIEWER_TOKENS`, and finding whose token a request carries |
+| `api.py` | FastAPI endpoints, the reviewer check on governance changes, the upload limit |
 | `pipeline.py` | The question-answering pipeline, shared by the API and the evaluation |
 | `evals/` | Evaluation v2: 48 pre-registered questions, the harness and its scoring; the PDF test set and its measurement |
 | `calibrate.py` | Threshold calibration against the labelled set |
@@ -157,7 +158,7 @@ PDF text is extracted with `pypdf` and cleaned in stages:
 - **There must be text to extract.** A PDF with no text layer (a scan), a password-protected PDF, a PDF that can't be read, or a .txt that isn't UTF-8 is refused with a message saying which.
 - **The text must fit the chunk limit:** 300 chunks (about 300,000 characters) unless `MAX_UPLOAD_CHUNKS` says otherwise. The live server sets 100 chunks (about 100,000 characters): embedding is the slow part of an upload, and there an upload takes about 3 seconds per chunk.
 
-A name that is already taken is refused next, before minutes of embedding are spent on it. Only then are the chunks embedded, and only then are the row, its text and its chunks' vectors inserted, in one transaction. That early name check doesn't decide: Postgres's unique constraint does, so two simultaneous uploads of one name can't both succeed. If indexing then fails, the row is removed again and the upload reports that nothing was saved. One upload is processed at a time; another arriving meanwhile is asked to try again in a few minutes.
+A name that is already taken is refused next, before minutes of embedding are spent on it. Only then are the chunks embedded, and only then are the row, its text and its chunks' vectors inserted, in one transaction. That early name check doesn't decide: Postgres's unique constraint does, so two simultaneous uploads of one name can't both succeed. If indexing then fails, the row is removed again and the upload reports that nothing was saved. One upload is processed at a time; another arriving meanwhile is asked to try again in a few minutes. Uploading needs no token, so each client address may upload 10 times an hour (see [Who may change governance](#who-may-change-governance)).
 
 ---
 
@@ -168,6 +169,26 @@ A document can be retired. Its row is marked retired first, then its chunks are 
 Hard-deleting would break the audit trail. Entries in `audit_log` name their sources; delete the document and past entries reference something that no longer exists, with no way to know what it said. For a system whose premise is defensibility, destroying the record is the wrong default.
 
 A retired document can be reinstated. It is indexed again from its stored text, with its stored vectors (or embedded again if they were never stored, which then stores them), and it comes back **unapproved**, like an upload: a document returning from retirement needs a fresh approval before it can give a GOLD answer. A document whose text was never stored can't be reinstated.
+
+---
+
+## Who may change governance
+
+Approving, revoking, retiring and reinstating a document need a **reviewer token**, sent as `Authorization: Bearer <token>`. Reading needs none, and neither does uploading.
+
+- **Tokens.** `REVIEWER_TOKENS` holds `name:token` pairs, comma-separated. Each token comes from `secrets.token_urlsafe(32)`, and each is named after its holder, because the name is what the history records.
+  - **Checking a token.** A request's token is compared with every configured one using `secrets.compare_digest`. It takes the same time however much of a token is right, so a token can't be worked out from response times.
+  - **Without a valid token**, the answer is 401, before anything is read.
+  - **Unset, empty or malformed**, `REVIEWER_TOKENS` means no reviewers: every change is refused, and the site goes on answering questions. Stopping the app instead would fail the deploy and leave the previous code running, which had no login at all.
+- **History.** Every change is recorded in `governance_events`, and `GET /governance-events?filename=…` reads it.
+  - **What it records:** who made the change (the token's name), what it was, when (UTC), and the document's approval, retirement and review date before and after.
+  - **One transaction:** the event is written with the change, so neither exists without the other.
+  - **Append-only:** Postgres itself refuses to update, delete or truncate the table (triggers from migration 0005), so the history can only grow.
+- **Uploads stay open,** so that anyone can try their own documents.
+  - An upload always starts unapproved, so the worst a stranger can do is make related answers BRONZE until a reviewer retires the document.
+  - Each client address may upload 10 times an hour, rejected files included; the 11th gets 429.
+
+**Security note.** Reads are public only because this is a demo. Questions can contain personal data, and the audit log keeps every question, so a production audit log would be access-controlled. So would the governance history, which names the reviewers.
 
 ---
 
@@ -218,7 +239,10 @@ Create `.env`:
 ```
 GOOGLE_API_KEY=your_gemini_key
 DATABASE_URL=postgresql://user:password@localhost:5432/compliance
+REVIEWER_TOKENS=yourname:a_token_you_generated
 ```
+
+Generate each reviewer token with `python -c "import secrets; print(secrets.token_urlsafe(32))"`, in your own terminal. Without `REVIEWER_TOKENS`, everything works except approving, revoking, retiring and reinstating, which answer 401.
 
 Create the tables with the migrations, load document metadata, then store each seed document's text:
 
@@ -263,18 +287,21 @@ The frontend is a separate repository: [compliance-dashboard](https://github.com
 | POST | `/query` | Ask a question; returns answer, tier, reason, `refused` (true when there is no answer), warnings, sources, distances and `timings_ms` (retrieval, governance read, generation, audit write, total) |
 | GET | `/documents` | Document inventory with computed expiry status |
 | POST | `/upload` | Upload a `.txt` or `.pdf` (at most 10 MB, 300 pages and 300 chunks, or 100 chunks on the live server); stored in Postgres with its vectors, indexed immediately, unapproved by default |
-| POST | `/documents/{filename}/approve` | Approve a document |
-| POST | `/documents/{filename}/unapprove` | Revoke approval |
-| POST | `/documents/{filename}/retire` | Retire a document: its chunks leave the index at once; its row, text and vectors are kept |
-| POST | `/documents/{filename}/reinstate` | Reinstate a retired document: indexed again from its stored text, unapproved |
+| POST | `/documents/{filename}/approve` | Approve a document (reviewer token) |
+| POST | `/documents/{filename}/unapprove` | Revoke approval (reviewer token) |
+| POST | `/documents/{filename}/retire` | Retire a document (reviewer token): its chunks leave the index at once; its row, text and vectors are kept |
+| POST | `/documents/{filename}/reinstate` | Reinstate a retired document (reviewer token): indexed again from its stored text, unapproved |
 | GET | `/audit` | Full audit log, newest first: each row's answer and the exact chunks it used |
+| GET | `/governance-events` | Governance history, newest first: who changed what, when, and the document's state before and after; `?filename=` for one document |
 
 Errors, each with a plain message in `detail`:
 - `400` on an empty question, or an upload's name, owner, version or review date
+- `401` on approving, revoking, retiring or reinstating without a valid reviewer token
 - `404` on an unknown document
 - `409` on a duplicate filename, or on reinstating a document that isn't retired or whose text was never stored
 - `413` on an upload over 10 MB, a PDF over 300 pages, or a text over the chunk limit
 - `422` on an upload with no extractable text, a password-protected or unreadable PDF, or a .txt that isn't UTF-8
+- `429` on an 11th upload from one address within an hour, with `Retry-After`
 - `500` if indexing an upload or a reinstated document fails (nothing is saved or changed), and `{"detail": "internal error"}` for any other unexpected failure on any route, a database that can't be read included; the details go to the server log, never to the client
 - `503` when the model is unavailable (Gemini answers 408, 429, 500, 502, 503 or 504, times out after a minute, or can't be reached), or while another document is being indexed (an upload or a reinstate)
 
@@ -306,7 +333,13 @@ These are real and worth stating plainly.
 
 **The model can ignore the refusal instruction.** A refusal is recognised by the token the prompt asks for (`NO_ANSWER_IN_CONTEXT`). A model that answers a question its sources don't cover, or refuses in its own words without the token, isn't caught: its reply is shown as an answer and tiered by its sources. In the P0.4 evaluation, each of the model's 14 refusals was the bare token and no answer refused in words ([docs/eval/p0.4.md](docs/eval/p0.4.md)), but that is 41 replies from one model version. A reply that mixes a partial answer with the token is refused, by design.
 
-**Tests check logic, not answers.** The unit tests cover the tier rules and their order, the refusal check, the chunker, PDF cleaning, every upload check, chunk ids, the audit row, the mapping of model failures to 503 (through the real Gemini SDK on a simulated network) and the CORS headers on error responses. The database tests run against a real Postgres built by the migrations: storing an upload with its vectors, a duplicate refused by the database's own unique constraint, the clean-up after a failed index, the approve, revoke, retire and reinstate endpoints, a question's audit row, and an approval, a revocation, a retirement and a reinstatement each changing the next answer on the same index, with no restart. CI runs them all on every push. Whether an answer is right is the evaluation's job, not the tests'. Still untested: two uploads of one name racing each other (the test reproduces the second insert, not the race), the startup handler as a whole (its parts are tested separately), and the dashboard's behaviour (CI only lints and builds it).
+**Reviewer tokens are static shared secrets.** A token never expires and can't be limited to some actions: there are no roles. It is sent with every change, and replacing one means changing `REVIEWER_TOKENS` and restarting. Production would use single sign-on (OIDC) with roles and short-lived tokens.
+
+**The upload limit is per address, and kept in memory.** It resets whenever the server restarts or sleeps. On the live server, the address is the one Render's proxy passes on (`FORWARDED_ALLOW_IPS=*`). Render said in 2021 that this is the visitor's own, but a 2024 report by a user says a visitor can add one of their own, so a determined visitor may get a fresh allowance. The limit stops a careless flood, not a determined attacker. What bounds the harm is that every upload starts unapproved, within the size, page and chunk limits, one at a time.
+
+**The history is append-only up to the database's owner,** who could drop the triggers.
+
+**Tests check logic, not answers.** The unit tests cover the tier rules and their order, the refusal check, the chunker, PDF cleaning, every upload check, chunk ids, the audit row, the mapping of model failures to 503 (through the real Gemini SDK on a simulated network) and the CORS headers on error responses, reviewer tokens (missing, wrong, unset, malformed) and the upload limit. The database tests run against a real Postgres built by the migrations: storing an upload with its vectors, a duplicate refused by the database's own unique constraint, the clean-up after a failed index, the approve, revoke, retire and reinstate endpoints, a question's audit row, and an approval, a revocation, a retirement and a reinstatement each changing the next answer on the same index, with no restart. They also cover each change's governance event, written in the change's own transaction, and Postgres refusing to update, delete or truncate the history. CI runs them all on every push. Whether an answer is right is the evaluation's job, not the tests'. Still untested: two uploads of one name racing each other (the test reproduces the second insert, not the race), the startup handler as a whole (its parts are tested separately), and the dashboard's behaviour (CI only lints and builds it).
 
 **Heading detection is pattern-based.** The chunker recognises two kinds of heading: a line that is exactly `Art. N GDPR` (a long article is then split at its numbered paragraphs, `1.`, `2.` …) and a line starting `Section N.`. A document structured any other way — "Article 5", "§ 3", "1.1" — gets the fallback: lines packed into chunks of up to 1,000 characters. It splits only between lines, so in a hard-wrapped text file a chunk can end mid-paragraph, and a single line over 1,500 characters is cut into 1,000-character pieces overlapping by 50, wherever the cuts fall.
 
