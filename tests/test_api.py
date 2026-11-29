@@ -1,4 +1,5 @@
 import logging
+import os
 from urllib.parse import quote
 
 import pytest
@@ -20,6 +21,7 @@ from upload import MAX_CHUNKS, MAX_PAGES, MAX_UPLOAD_BYTES
 FIELDS = {"owner": "Operations", "version": "1.0", "review_date": "2027-01-15"}
 VECTOR = [0.5, 0.25]  # what fake_embed gives every text
 DASHBOARD = "https://compliance-dashboard-omega-amber.vercel.app"  # an origin CORSMiddleware allows
+DASHBOARD_ALIAS = "https://compliance-dashboard-rajte.vercel.app"  # Vercel's other address for the same dashboard
 # Fake reviewer tokens, the length secrets.token_urlsafe(32) gives: the tests never see a real one
 RAJ_TOKEN = "test-token-raj-0123456789abcdefghijklmnopq"
 SECOND_TOKEN = "test-token-reviewer2-0123456789abcdefghijk"
@@ -135,6 +137,26 @@ def test_peak_memory_is_reported_in_megabytes():
     assert 1 < api.peak_memory_mb() < 100_000
 
 
+def test_the_startup_cpu_line_counts_the_cpus_and_quotes_the_cgroup_v2_limit(tmp_path):
+    cpu_max = tmp_path / "cpu.max"
+    cpu_max.write_text("10000 100000\n")  # a tenth of a CPU, as cgroup v2 writes it
+    line = api.cpu_settings((str(cpu_max), str(tmp_path / "cpu.cfs_quota_us")))
+    assert line == (f"CPUs: {os.cpu_count()} on the machine, {os.process_cpu_count()} usable by this process; "
+                    f"CPU limit: {cpu_max} '10000 100000'")
+
+
+def test_the_startup_cpu_line_quotes_both_cgroup_v1_files(tmp_path):
+    quota, period = tmp_path / "cpu.cfs_quota_us", tmp_path / "cpu.cfs_period_us"
+    quota.write_text("10000\n")
+    period.write_text("100000\n")
+    line = api.cpu_settings((str(tmp_path / "cpu.max"), str(quota), str(period)))
+    assert line.endswith(f"CPU limit: {quota} '10000', {period} '100000'")
+
+
+def test_without_a_cgroup_file_the_cpu_limit_is_none_found(tmp_path):
+    assert api.cpu_settings((str(tmp_path / "cpu.max"),)).endswith("CPU limit: none found")
+
+
 def test_if_embedding_fails_nothing_is_stored_and_the_upload_reports_500(client, monkeypatch):
     def broken(texts):
         raise RuntimeError("model file missing")
@@ -238,6 +260,30 @@ def test_the_dashboard_may_check_a_token_at_sign_in(client):
     assert "authorization" in preflight.headers["access-control-allow-headers"].lower()
     checked = client.get("/reviewer", headers={"Origin": DASHBOARD, **AS_RAJ})
     assert checked.headers["access-control-allow-origin"] == DASHBOARD
+
+
+def test_the_dashboards_other_vercel_address_may_call_the_api_too(client):
+    # Vercel serves the same dashboard at a second address too. At Ship 2 it wasn't allowed, so the browser hid every
+    # reply from it, and the page waited for /health for 5 minutes as if the backend were asleep.
+    preflight = client.options("/documents/policy.txt/approve", headers={
+        "Origin": DASHBOARD_ALIAS, "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "authorization"})
+    assert preflight.status_code == 200
+    assert preflight.headers["access-control-allow-origin"] == DASHBOARD_ALIAS
+    health = client.get("/health", headers={"Origin": DASHBOARD_ALIAS})
+    assert health.headers["access-control-allow-origin"] == DASHBOARD_ALIAS
+
+
+def test_another_vercel_project_may_not_call_the_api(client):
+    # Each origin is named: a pattern matching *.vercel.app would let anyone's Vercel project call the API
+    elsewhere = "https://compliance-dashboard-someone-else.vercel.app"
+    preflight = client.options("/documents/policy.txt/approve", headers={
+        "Origin": elsewhere, "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "authorization"})
+    assert preflight.status_code == 400
+    assert "access-control-allow-origin" not in preflight.headers
+    health = client.get("/health", headers={"Origin": elsewhere})
+    assert "access-control-allow-origin" not in health.headers
 
 
 def test_past_the_hourly_upload_limit_an_address_gets_429_and_another_address_still_uploads(client, monkeypatch):
@@ -405,6 +451,9 @@ def stored_client(database, monkeypatch) -> TestClient:
                    "reviewers": REVIEWERS, "recent_uploads": {}})
     monkeypatch.setattr(api.app, "state", state)
     monkeypatch.setattr(api, "embed", fake_embed)
+    # A question is embedded with fake_embed too, so every chunk in the index is at distance 0 from it, and the 79 MB
+    # model is never loaded
+    monkeypatch.setattr(pipeline, "embed", fake_embed)
     return TestClient(api.app)
 
 
@@ -554,16 +603,7 @@ def test_a_question_with_no_relevant_source_is_audited_without_a_distance(stored
     assert (entry["tier"], entry["top_distance"], entry["chunks"]) == ("BRONZE", None, [])
 
 
-def search_by_vector(collection, question: str, n: int) -> tuple:
-    """pipeline.search, but by the vector fake_embed gives every text: every chunk in the index is at distance 0,
-    and the question isn't embedded, so the 79 MB model is never loaded."""
-    results = collection.query(query_embeddings=[VECTOR], n_results=n)
-    return results["documents"][0], results["ids"][0], results["distances"][0], results["metadatas"][0]
-
-
-def test_approve_revoke_retire_and_reinstate_each_change_the_next_answer_without_a_restart(stored_client,
-                                                                                          monkeypatch):
-    monkeypatch.setattr(pipeline, "search", search_by_vector)
+def test_approve_revoke_retire_and_reinstate_each_change_the_next_answer_without_a_restart(stored_client):
     stored_client.app.state.client = fake_gemini(lambda request: reply_with("Within 72 hours."))
     index = stored_client.app.state.collection  # built once, like the server's at startup, and never rebuilt
 

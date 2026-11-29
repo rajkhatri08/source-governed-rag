@@ -1106,3 +1106,119 @@ Ship 2 set them up, shipped Phase 1, and checked it on the live site:
   | audit write | 6–69 ms |
   | in all | 5.7–15.5 s |
 - **`FORWARDED_ALLOW_IPS`:** uvicorn's access lines show each visitor's own public address, with port 0, not an address inside Render. So the upload limit counts per visitor.
+
+## 29 Nov 2026 · Ship 2.1: the dashboard's second address, old tabs, time limits, answers in Markdown, and where retrieval's time goes
+
+Commits: the Ship 2.1 commit in each repository. No migration, no env var change.
+
+**Context.** Ship 2's live checks found five problems (its entry, above). This ship fixes three and measures one:
+1. the dashboard's second Vercel address was refused by CORS;
+2. an upload from a tab left open for hours went to the sleeping server and never got a reply;
+3. answers showed raw Markdown;
+4. not here: the refusal seen live is P3.2's;
+5. retrieval took 2.4–4.9 s per question on Render, against 0.06 s on a laptop. That one is measured, not changed.
+
+**Decision.**
+- **CORS: the alias as a named origin** (`api.py`). Each origin is listed by name, and there is no `allow_origin_regex`.
+- **An old tab waits before it sends** (`app/backend.js`).
+  - **What it remembers:** when the backend last answered the tab. That's a `/health` 200, or any reply from the API itself, its errors included; Render's error pages don't count.
+  - **The rule:** if the last answer was over 10 minutes ago (Render sleeps after 15), `waitForBackend()` starts a new wait before anything is sent. The notice shows when the wait takes over a second.
+  - **The clock:** `Date.now()`, the wall clock, so a laptop that slept counts as time gone by.
+- **Every request has a time limit** (`timeoutFor`), with a fresh `AbortSignal.timeout` for each send:
+
+  | Request | Limit | Why |
+  |---|---|---|
+  | a read (GET) | 30 s | the backend answers well within a second when awake |
+  | a question | 90 s | the backend answers its own 503 after 60 s on the model; the slowest live answer took 15.5 s |
+  | approve, revoke, retire | 60 s | one transaction each |
+  | upload, reinstate | 10 min | about 3 s per chunk on Render: the 100 chunks the live server allows take about 5.5 minutes |
+
+  A request past its limit counts as no reply (status 0). A read or a question waits for `/health` and is sent once more, as after a sleep. An upload or a change never is.
+- **A change with no reply says it may have gone through** (`format.uncertainOutcome`). This now covers all four governance changes as well as uploads.
+  - **The message:** "No reply from the backend, so it may still have gone through", then how to check: the list, or the document's History.
+  - **Before:** an approve, revoke or retire with no reply said "retry in a minute".
+- **Answers in Markdown, from our own renderer** (`app/markdown.js`, no new package; Raj's call).
+  - **What it draws:** paragraphs, line breaks, bullet and numbered lists, nested lists, bold, italics and inline code. That's what the 105 distinct answers in the evaluation's results use.
+  - **Everything else:** shown as typed.
+  - **What it creates:** only `p br ul ol li strong em code`. It takes no attribute from the answer, and React escapes every piece of text.
+  - **Testable in Node:** written with `createElement`, not JSX, so Node's test runner loads it and checks its real HTML through `react-dom/server`, which is already installed.
+- **Retrieval's time, measured, not changed:**
+  - **Two timed steps** (`retrieve.search_by_vector`, `pipeline.answer_question`): the question is embedded, then the index is searched by its vector. The "answered:" line ends "retrieval: embedding the question X ms, searching the index Y ms". `timings_ms` is unchanged.
+  - **`search()`** does the same two steps, so the evaluation and `calibrate.py` keep their call.
+  - **Two startup lines** (`api.cpu_settings`, `retrieve.onnx_settings`):
+    - the CPUs the machine has, and those the process may use;
+    - the container's CPU limit, as Linux writes it in its cgroup files;
+    - ONNX Runtime's version, threads and providers. They're read from Chroma's session after the warm-up; that property is undocumented, so a failure is logged and startup goes on.
+
+**Alternatives considered.**
+- **A CORS pattern for `*.vercel.app`.** It's one line, but it admits anyone's Vercel project.
+- **Time limits alone, without the quiet rule.** An old tab's upload would then fail after 10 minutes with "may have gone through". Waiting first sends it once the server is up.
+- **Checking `/health` before every request.** That adds a round trip to every click; 10 quiet minutes cover Render's 15.
+- **Resending a timed-out upload or change.** It may have gone through. A second upload would be refused as a duplicate, and a second change recorded as another event.
+- **`react-markdown`.** It handles all of Markdown, but it adds dozens of packages, and it draws images and links unless configured not to, so the safety would rest on that configuration.
+- **Changing the embedder in this ship.** The fix waits for the live measurement (→ Ship 2.2).
+
+**Consequences and limitations.**
+- **A question resent after its 90 s can be answered twice** (two audit rows, two model calls), but only if the backend was still working on the first.
+- **An upload slower than 10 minutes,** on a slow day, says it may still have gone through while the backend finishes it. The check covers that.
+- **The first request after a quiet spell** waits for one `/health` round trip.
+- **A clock set back can skip the quiet check.** The time limit still ends a lost request.
+- **The Markdown subset differs from full Markdown in edge cases:**
+  - emphasis nested in emphasis;
+  - a list item that follows a blank line;
+  - headings, tables, links and images stay as typed.
+
+  Tests built from real answers pin its behaviour.
+- **Vercel's per-branch and per-deployment addresses stay refused,** by design. Only the two named addresses work.
+- **The measurement reads Chroma's internals** (`EMBEDDER.model`). chromadb is pinned.
+- **Measured locally, before this ship, for Ship 2.2:**
+  - **Why:** every text is padded to 256 tokens, so a 12-token question costs as much as a chunk.
+  - **The figures:** 195 ms of CPU padded, against 12 ms at its own length, with the two vectors at most 7.5e-9 apart.
+  - **At a tenth of a CPU:** about 2.0 s against 0.12 s.
+
+  Ship 2.2 proposes the change once the live split confirms that embedding is the 2–5 s.
+
+**How it was verified.**
+- **pytest:** 348 passed against `compliance_test`, against 339 before. The 9 new tests:
+  - **CORS:** the alias's preflight and a simple request get their origin back. Another Vercel project's preflight gets 400, and neither of its replies carries an origin. The alias test failed before the fix, with 400.
+  - **The pipeline:** the question is embedded once, and the index searched by that vector. The log line shows the split, without the question.
+  - **`search`:** embed, then search by vector, on a real in-memory index with a fake model.
+  - **The startup lines:** the CPU line with a cgroup v2 file, v1's two files, and none; the ONNX line from a fake session.
+- **Retrieval unchanged:** an in-memory index of the seed documents (48 chunks), searched both ways. All 48 evaluation questions gave identical ids, texts and distances, by Chroma's own query by text and by `search`; the largest difference was 0.0. No eval run.
+- **The startup lines, locally,** through the real startup on the development database:
+  - "CPUs: 8 on the machine, 8 usable by this process; CPU limit: none found";
+  - "ONNX Runtime 1.29.0: intra-op threads 0, inter-op threads 0 (0: its own choice), providers AzureExecutionProvider, CPUExecutionProvider".
+- **`npm test`:** 44 passed, against 26 before. The 18 new tests:
+  - **`backend.js`:**
+    - each kind of request's limit;
+    - a read past its limit is sent again, with a fresh signal;
+    - an upload and an approve past theirs are each sent once;
+    - a tab quiet for 10 minutes and 1 ms sends nothing while `/health` is held, then the upload once;
+    - at 9 minutes there's no `/health` first;
+    - the API's 409 counts as an answer, and Render's 502 doesn't.
+  - **`format.js`:** the three messages.
+  - **`markdown.js`:** 9 tests. Among them:
+    - a real answer with a nested list, and a list straight after a line of text;
+    - HTML escaped;
+    - an image and a link shown as typed;
+    - a hostile answer drawn with only the renderer's own tags and `class`.
+- **The renderer on every real answer:** all 105 distinct answers in `evals/results/` drawn, with no `**` and no list marker left, using only `p br ul ol li strong em`.
+- **Deliberate breaks, each caught:**
+  - **the quiet rule removed:** 2 tests fail, in under a second;
+  - **one signal shared by the first send and the resend:** the fresh-signal test fails;
+  - **addresses in an answer drawn as links:** the image-and-link test and the tags test fail.
+- **`npm run lint`:** exit 0. **`npm run build`:** compiled, and all four pages pre-rendered.
+- **By hand (Raj), locally, on 29 Nov: all six passed.**
+  1. **Markdown:** "what information can I request about my own data" showed a numbered list with bold labels and no asterisks, and so did its Audit row.
+  2. **A change with no reply:**
+     - signed in, with uvicorn stopped, Revoke showed "No reply from the backend, so it may still have gone through. Check its status…" at once;
+     - the Network tab showed a single `unapprove`;
+     - once uvicorn started, the list reloaded by itself.
+  3. **The old tab:**
+     - Documents was open, uvicorn stopped, and the tab left alone for 11 minutes, then a small upload;
+     - the page showed "Uploading…", then the notice, and the Network tab only `health` attempts;
+     - once uvicorn started, one `upload` went out and succeeded, and uvicorn logged one "upload received".
+  4. **P1.3's check 7 again:** with the Query page open, uvicorn stopped, a question asked, then uvicorn started, the answer arrived.
+  5. **Logs:** the startup's CPU and ONNX Runtime lines appeared, and each "answered:" line ended with the retrieval split.
+  6. **CORS:** a preflight to local uvicorn from the alias got 200, with its origin; from another Vercel project, 400.
+- **Live, after the deploy:** pending.

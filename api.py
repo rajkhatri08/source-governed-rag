@@ -7,6 +7,7 @@ import time
 from collections import deque
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, UploadFile, File, Form
@@ -26,7 +27,7 @@ from generate import new_client
 from ingest import chunk_document
 from pipeline import (ModelUnavailable, answer_question, chunk_rows, index_document, index_documents,
                       stored_embeddings)
-from retrieve import embed, new_index, remove_from_index
+from retrieve import EMBEDDER, embed, new_index, onnx_settings, remove_from_index
 from upload import MAX_UPLOAD_BYTES, UploadRejected, prepare_upload
 
 load_dotenv()
@@ -54,6 +55,36 @@ def peak_memory_mb() -> float:
     """
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     return peak / (1024 * 1024) if sys.platform == "darwin" else peak / 1024
+
+
+# Where Linux records a container's CPU limit (its cgroup): one file in cgroup v2, two in cgroup v1. "10000 100000"
+# in cpu.max means 10 ms of CPU in every 100 ms, a tenth of a CPU. os.cpu_count() counts the machine's CPUs instead.
+CPU_LIMIT_FILES = ("/sys/fs/cgroup/cpu.max", "/sys/fs/cgroup/cpu/cpu.cfs_quota_us",
+                   "/sys/fs/cgroup/cpu/cpu.cfs_period_us")
+
+
+def cpu_settings(limit_files: tuple[str, ...] = CPU_LIMIT_FILES) -> str:
+    """The CPUs this process sees and may use, and the container's CPU limit as written in its files, for the log."""
+    limits = []
+    for path in limit_files:
+        try:
+            limits.append(f"{path} {Path(path).read_text().strip()!r}")
+        except OSError:  # not there (macOS, or the other cgroup version), or not readable
+            continue
+    return (f"CPUs: {os.cpu_count()} on the machine, {os.process_cpu_count()} usable by this process; "
+            f"CPU limit: {', '.join(limits) or 'none found'}")
+
+
+def log_onnx_settings() -> None:
+    """Logs how ONNX Runtime runs the embedding model, once it is loaded.
+
+    EMBEDDER.model, the model's ONNX Runtime session inside Chroma, isn't documented (requirements.txt pins chromadb).
+    This line is only for diagnosis, so a failure to read it is logged and startup goes on.
+    """
+    try:
+        logger.info(f"startup: {onnx_settings(EMBEDDER.model)}")
+    except Exception:
+        logger.exception("startup: ONNX Runtime's settings couldn't be read")
 
 
 def read_documents_with_retry() -> list[dict]:
@@ -94,13 +125,18 @@ def load_reviewers() -> dict[str, str]:
 async def lifespan(app: FastAPI):
     """Runs once, before the first request is served: load the embedding model, index the text stored in Postgres."""
     started = time.perf_counter()
+    # What the server has to run on. On Render's free instance that is a share of one CPU of a larger machine, and
+    # embedding is the CPU-heavy part of every question and upload.
+    logger.info(f"startup: {cpu_settings()}")
     # The one embedding model every question, upload and re-embedding uses (retrieve.EMBEDDER), loaded now so
     # that the first question doesn't wait for it: on Render, whose disk is ephemeral, that includes downloading it.
     try:
         embed(["warm-up"])
-        logger.info(f"startup: embedding model ready in {time.perf_counter() - started:.1f} s")
     except Exception:
         logger.exception("loading the embedding model failed at startup; the first question will try again")
+    else:
+        logger.info(f"startup: embedding model ready in {time.perf_counter() - started:.1f} s")
+        log_onnx_settings()
     app.state.client = new_client(os.getenv("GOOGLE_API_KEY"))
     app.state.reviewers = load_reviewers()
     app.state.recent_uploads = {}  # each client address's uploads in the last hour (upload_retry_after)
@@ -131,11 +167,14 @@ async def internal_error(request: Request, call_next: Callable[[Request], Awaita
         return JSONResponse(status_code=500, content={"detail": "internal error"})
 
 
+# Each origin is named; there is no allow_origin_regex. A pattern matching *.vercel.app would let anyone's Vercel
+# project call the API from its visitors' browsers.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
-        "http://localhost:3000",
-        "https://compliance-dashboard-omega-amber.vercel.app",
+        "http://localhost:3000",  # npm run dev
+        "https://compliance-dashboard-omega-amber.vercel.app",  # the dashboard
+        "https://compliance-dashboard-rajte.vercel.app",  # Vercel's other address for the same dashboard
     ],
     allow_methods=["*"],
     allow_headers=["*"],

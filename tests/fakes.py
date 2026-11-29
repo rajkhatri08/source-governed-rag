@@ -6,12 +6,17 @@ from generate import HTTP_OPTIONS
 
 
 class FakeCollection:
-    """Stands in for the Chroma collection: query() returns the given (text, id, distance, metadata) results."""
+    """Stands in for the Chroma collection: query() returns the given (text, id, distance, metadata) results.
+
+    It is queried by vector, as the pipeline queries the real one, and keeps each vector it was given in `queried_with`.
+    """
 
     def __init__(self, results: list[tuple]):
         self.results = results
+        self.queried_with = []
 
-    def query(self, query_texts: list[str], n_results: int) -> dict:
+    def query(self, query_embeddings: list[list[float]], n_results: int) -> dict:
+        self.queried_with.extend(query_embeddings)
         return {"documents": [[r[0] for r in self.results]], "ids": [[r[1] for r in self.results]],
                 "distances": [[r[2] for r in self.results]], "metadatas": [[r[3] for r in self.results]]}
 

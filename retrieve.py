@@ -1,4 +1,5 @@
 import hashlib
+from importlib.metadata import version
 from pathlib import Path
 
 import chromadb
@@ -54,7 +55,17 @@ def new_index():
 
 
 def search(collection, question, n):
-    results = collection.query(query_texts=[question], n_results=n)
+    """The n chunks nearest the question, as four lists: their texts, ids, distances and metadata.
+
+    The question is embedded by embed(), with the model the index was built with, then the index is searched by that
+    vector: what Chroma's own query by text does, with the same model and the same call.
+    """
+    return search_by_vector(collection, embed([question])[0], n)
+
+
+def search_by_vector(collection, vector: list[float], n: int) -> tuple[list, list, list, list]:
+    """The n chunks nearest a vector, as search() returns them."""
+    results = collection.query(query_embeddings=[vector], n_results=n)
     return results["documents"][0], results["ids"][0], results["distances"][0], results["metadatas"][0]
 
 
@@ -67,6 +78,17 @@ def embed(texts: list[str]) -> list[list[float]]:
     for start in range(0, len(texts), EMBED_BATCH):
         vectors.extend(vector.tolist() for vector in EMBEDDER(texts[start:start + EMBED_BATCH]))
     return vectors
+
+
+def onnx_settings(session) -> str:
+    """How ONNX Runtime runs the embedding model, for the startup log: its version, its threads and its providers.
+
+    `session` is the model's ONNX Runtime session. A thread count of 0 means ONNX Runtime chooses one itself.
+    """
+    options = session.get_session_options()
+    return (f"ONNX Runtime {version('onnxruntime')}: intra-op threads {options.intra_op_num_threads}, "
+            f"inter-op threads {options.inter_op_num_threads} (0: its own choice), "
+            f"providers {', '.join(session.get_providers())}")
 
 
 def add_to_index(collection, ids, chunks, metadatas, embeddings=None):

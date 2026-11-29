@@ -1,3 +1,5 @@
+import logging
+import re
 from datetime import date
 
 import httpx
@@ -224,6 +226,31 @@ def test_timings_cover_each_step_in_whole_milliseconds(logged):
     timings = result["timings_ms"]
     assert list(timings) == ["retrieval", "governance", "generation", "audit_write", "total"]
     assert all(isinstance(ms, int) and ms >= 0 for ms in timings.values())
+
+
+def test_the_question_is_embedded_once_and_the_index_searched_by_its_vector(logged, monkeypatch):
+    embedded = []
+
+    def embed(texts: list[str]) -> list[list[float]]:
+        embedded.append(texts)
+        return [[0.5, 0.25] for _ in texts]
+
+    monkeypatch.setattr(pipeline, "embed", embed)
+    collection = FakeCollection([(TEXTS[0], IDS[0], 0.785, METAS[0])])
+    pipeline.answer_question("How fast must a breach be reported?", collection, None, today=TODAY,
+                             generate=answers("Within 72 hours."))
+    assert embedded == [["How fast must a breach be reported?"]]
+    assert collection.queried_with == [[0.5, 0.25]]
+
+
+def test_the_log_line_splits_retrieval_into_embedding_and_searching_and_never_names_the_question(logged, caplog):
+    collection = FakeCollection([(TEXTS[0], IDS[0], 0.785, METAS[0])])
+    with caplog.at_level(logging.INFO, logger="pipeline"):
+        pipeline.answer_question("How fast must a breach be reported?", collection, None, today=TODAY,
+                                 generate=answers("Within 72 hours."))
+    [line] = [record.getMessage() for record in caplog.records if record.getMessage().startswith("answered:")]
+    assert re.search(r"; retrieval: embedding the question \d+ ms, searching the index \d+ ms$", line)
+    assert "breach" not in line
 
 
 def test_a_bug_while_answering_is_not_reported_as_model_unavailable(logged):

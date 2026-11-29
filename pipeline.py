@@ -14,7 +14,7 @@ from db import log_query_db, read_governance, read_stored_vectors
 from generate import generate_answer
 from govern import NO_RELEVANT_SOURCE, RELEVANCE_CUTOFF, classify, is_refusal, source_warnings
 from ingest import chunk_document
-from retrieve import EMBEDDING_MODEL, add_to_index, content_hash, embed, make_chunk_id, search
+from retrieve import EMBEDDING_MODEL, add_to_index, content_hash, embed, make_chunk_id, search_by_vector
 
 logger = logging.getLogger(__name__)
 
@@ -167,7 +167,13 @@ def answer_question(question: str, collection: Collection, client: genai.Client,
     error propagates before the model is asked: no answer without its governance.
     """
     started = time.perf_counter()
-    all_texts, all_ids, all_distances, all_metas = search(collection, question, TOP_K)
+    # Retrieval in its two steps, timed apart for the log: embedding the question, then searching the index by its
+    # vector (retrieve.search, in two halves).
+    question_vector = embed([question])[0]
+    embedding_ms = ms_since(started)
+    search_started = time.perf_counter()
+    all_texts, all_ids, all_distances, all_metas = search_by_vector(collection, question_vector, TOP_K)
+    search_ms = ms_since(search_started)
     # The one relevance filter. Each chunk that passes keeps what the audit row needs to find its exact text again.
     chunks = [{"chunk_id": chunk_id, "source": meta["source"], "content_hash": meta["content_hash"],
                "distance": distance, "text": text}
@@ -209,7 +215,8 @@ def answer_question(question: str, collection: Collection, client: genai.Client,
     timings["audit_write"] = ms_since(write_started)
     timings["total"] = ms_since(started)
     # Never the question itself: it may hold personal data.
-    logger.info(f"answered: tier {tier}, refused {refused}, {len(chunks)} chunks, timings_ms {timings}")
+    logger.info(f"answered: tier {tier}, refused {refused}, {len(chunks)} chunks, timings_ms {timings}; "
+                f"retrieval: embedding the question {embedding_ms} ms, searching the index {search_ms} ms")
 
     return {
         "question": question,
