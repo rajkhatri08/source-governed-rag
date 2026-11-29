@@ -88,7 +88,7 @@ Errors (P0.4):
 
 Logging: `logging.basicConfig` (INFO, time and level on each line) runs once, in `api.py`.
 - **Startup** logs "embedding model ready in X s" and "index ready in Y s: …; peak memory P MB".
-  - **From Ship 2.1, before them:** `api.cpu_settings()`. It gives the machine's CPUs, those the process may use, and the container's CPU limit as its cgroup files say ("10000 100000" in `cpu.max` is a tenth of a CPU), or "none found".
+  - **From Ship 2.1, before them:** `api.cpu_settings()`. It gives the machine's CPUs, those the process may use, and the container's CPU limit as its cgroup files say, or "none found". Render's is `cpu.max` "15000 100000": 15 ms of CPU in every 100 ms, 0.15 of a CPU, on a machine with 8.
   - **After the warm-up:** `api.log_onnx_settings()`, which gives ONNX Runtime's version, threads (0: its own choice) and providers, read from `EMBEDDER.model`, Chroma's undocumented session. It's guarded, so a failure is logged and startup goes on.
 - **CORS** (`api.py`) allows three named origins: `http://localhost:3000`, the dashboard's Vercel address, and Vercel's second address for it (Ship 2.1). There's no `allow_origin_regex`: a pattern for `*.vercel.app` would admit anyone's project.
 - **Each upload** logs "upload received: N bytes; peak memory so far M MB", then "upload stored <name>: K chunks in S s; peak memory P MB".
@@ -244,6 +244,14 @@ MAX_UPLOAD_CHUNKS=2000 python -m evals.pdf_robustness   # the PDF test set (--ex
   The rest of the 3 minutes is Render's. The imports are the largest part, not yet optimised.
 - State on 29 Nov, after Ship 2: Neon is at `0005` (`alembic check` clean). Production runs backend `cbbeef6` and frontend `ed96b22`. Render sets the secrets `DATABASE_URL`, `GOOGLE_API_KEY` and `REVIEWER_TOKENS` (two reviewers: Raj and his referrer), plus `MAX_UPLOAD_CHUNKS=100` and `FORWARDED_ALLOW_IPS=*`, and its Build Command puts the model in the build (P0.4). Both repos are public: a doc or a commit names a secret (a token, a database URL, an API key) but never gives its value, and holds no IP address; settings that aren't secret are written with their values. The deploy's start: model ready in 5.4 s, index ready in 8.3 s (4 documents, 27 chunks, 0 failed), peak memory 370 MB. A 7-chunk upload took 23.4 s, at a peak of 357 MB. A restart from Render's dashboard has no downtime: the old instance answers until the new one is ready.
 - **A cold start on Render, 29 Nov** (after P0.4): the server sleeps 15 minutes after the last request. From the container's start, 33–42 s of imports (three starts), then about 10 s of startup: the model from disk in 5.4–6.4 s, then the index from stored vectors in 3–4 s. A page opened while it slept loaded by itself about a minute later.
+- State on 29 Nov, after Ship 2.1: production runs backend `986f991` and frontend `890796b`.
+  - **The start log:**
+    - an 8-CPU machine, with a cgroup CPU limit of "15000 100000": 0.15 of a CPU;
+    - ONNX Runtime 1.32.0, where it's 1.29.0 locally: `requirements.txt` doesn't pin it, since it comes with chromadb;
+    - threads 0 (ONNX Runtime's own choice), providers Azure and CPU.
+  - **Over 5 questions:**
+    - embedding the question took 2.4–3.2 s of retrieval's 2.6–3.4 s;
+    - searching the index and the governance read took near-whole multiples of 100 ms, as a 15 ms-per-100 ms quota makes them (→ Ship 2.2).
 - `audit_log` has two time columns: `timestamp` (old, no zone, the writing machine's clock: IST from the Mac, UTC on Render) and `created_at` (UTC, from P0.2).
 - Raj runs migrations and backfills against Neon himself, by hand, during a ship checkpoint. Never do it for him.
 - Tests use a disposable local database, `compliance_test` (`TEST_DATABASE_URL` in `.env`; on CI, a service container). `conftest.py` refuses a `neon.tech` host and any other database name. Its schema comes only from `alembic -x db=test upgrade head`, and it stays empty: each test's writes are rolled back, and nothing ever deletes from it. State on 29 Nov: created by Raj, built by the migrations to `0005` (`alembic check` clean), empty after every run.

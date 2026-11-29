@@ -1109,7 +1109,7 @@ Ship 2 set them up, shipped Phase 1, and checked it on the live site:
 
 ## 29 Nov 2026 · Ship 2.1: the dashboard's second address, old tabs, time limits, answers in Markdown, and where retrieval's time goes
 
-Commits: the Ship 2.1 commit in each repository. No migration, no env var change.
+Commits: `986f991` in the backend and `890796b` in the dashboard. They followed `3fdca4f`, which gave the non-secret settings their values again. The live results below are a later docs commit. No migration, no env var change.
 
 **Context.** Ship 2's live checks found five problems (its entry, above). This ship fixes three and measures one:
 1. the dashboard's second Vercel address was refused by CORS;
@@ -1221,4 +1221,28 @@ Commits: the Ship 2.1 commit in each repository. No migration, no env var change
   4. **P1.3's check 7 again:** with the Query page open, uvicorn stopped, a question asked, then uvicorn started, the answer arrived.
   5. **Logs:** the startup's CPU and ONNX Runtime lines appeared, and each "answered:" line ended with the retrieval split.
   6. **CORS:** a preflight to local uvicorn from the alias got 200, with its origin; from another Vercel project, 400.
-- **Live, after the deploy:** pending.
+- **Live, after the deploy (by Raj, on 29 Nov):**
+  - **The start:**
+    - "CPUs: 8 on the machine, 8 usable by this process; CPU limit: /sys/fs/cgroup/cpu.max '15000 100000'". That's 15 ms of CPU in every 100 ms: 0.15 of one CPU, not the tenth assumed until now.
+    - "ONNX Runtime 1.32.0: intra-op threads 0, inter-op threads 0 (0: its own choice), providers AzureExecutionProvider, CPUExecutionProvider". Locally it's 1.29.0: `requirements.txt` doesn't pin onnxruntime, which comes with chromadb (→ Ship 2.2).
+    - 31 s from the container's start to "Started server process"; then the model ready in 5.7 s, the index in 8.5 s, and a peak of 364 MB.
+  - **The alias:** `https://compliance-dashboard-rajte.vercel.app` loads at once and answers questions. Signing in works there too; the log shows "reviewer token checked: raj".
+  - **Markdown:** answers are formatted on the live Query page and in their Audit row.
+  - **Retrieval's split, five questions** (milliseconds, from the "answered:" lines):
+
+    | Question | Embedding the question | Searching the index | Governance read | Model | Total |
+    |---|---|---|---|---|---|
+    | GOLD, one's own data | 2403 | 200 | 401 | 4884 | 7918 |
+    | SILVER, the breach deadline | 3137 | 102 | 198 | 2185 | 5633 |
+    | BRONZE, AI requests | 2994 | 202 | 197 | 3655 | 7058 |
+    | SILVER, deleting one's data | 3178 | 200 | 100 | 6307 | 9796 |
+    | GOLD, free information (2 chunks) | 2491 | 100 | 298 | 3326 | 6225 |
+
+  - **What the split shows:**
+    - **Embedding the question** is 2.4–3.2 s of retrieval's 2.6–3.4 s.
+    - **Searching and the governance read** land near whole multiples of 100 ms, as a quota of 15 ms per 100 ms would make them: a step that uses up the period's CPU waits for the next period. So the governance read's ~100 ms at Ship 2 is mostly this wait, not the network *(inference)*.
+    - **More than the CPU share explains:** at 0.15 of a CPU, the local measurement (195 ms of CPU for a padded question) predicts about 1.3 s, and embedding took 2.4–3.2 s. Render's CPU may do less per millisecond than the laptop's, or ONNX Runtime's threads, one per core of an 8-CPU machine, may spend part of the quota, or both *(inference)*.
+
+    Ship 2.2 addresses this: questions embedded at their own length, ONNX Runtime on one thread, and onnxruntime pinned.
+  - **The AI-requests question** was answered from the draft this time (BRONZE, not refused), where at Ship 2 it was refused: the variation P3.2 will measure.
+  - **Not checked live:** the old tab. It passed locally (hand check 3), so how Render answers a request while it wakes is still unobserved.
