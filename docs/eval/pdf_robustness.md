@@ -128,7 +128,7 @@ The upload finished without an out-of-memory restart, but Render's free tier sho
 **The limits:**
 - 10 MB per file (413)
 - 300 pages (413), checked before any text is extracted
-- `MAX_UPLOAD_CHUNKS` chunks (413), 300 when unset: about 300,000 characters. Render sets 100.
+- `MAX_UPLOAD_CHUNKS` chunks (413), 300 when unset: about 300,000 characters. The live server's limit is 100 chunks.
 
 The page limit rarely binds, because the chunk limit refuses long documents first. The chunk limit can be raised locally (the EU AI Act needs 708); on Render it was lowered to 100 once an upload had been timed there.
 

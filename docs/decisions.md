@@ -542,7 +542,7 @@ Commits: `5c77ebd` (the docs updated with the measurement) and the one that adds
 
 **Context.** P0.3b set the chunk limit's default to 300 from an estimate of about 2 s per chunk on Render (about 10 minutes for 300 chunks), to be timed at Ship 1. At Ship 1, uploading `bert_two_column.pdf` (16 pages, 71 chunks) to production took 3 min 34 s for the whole request: about 3.0 s per chunk. At that rate a 300-chunk upload would take about 15 minutes.
 
-**Decision.** Render runs with `MAX_UPLOAD_CHUNKS=100`, set as an environment variable, so an upload there takes about 5 minutes at most. The code's default stays 300 for local use, where 300 chunks embed in about 17 seconds on a laptop.
+**Decision.** The live server's upload limit is 100 chunks, set on Render through the environment variable `MAX_UPLOAD_CHUNKS`, so an upload there takes about 5 minutes at most. The code's default stays 300 for local use, where 300 chunks embed in about 17 seconds on a laptop.
 
 **Alternatives considered.**
 - **Keep 300 on Render.** An upload could take about 15 minutes, and every other upload would get a 503 meanwhile, since one upload runs at a time.
@@ -834,7 +834,7 @@ Commits: the P1.2 commit in the backend; the dashboard is unchanged (its reviewe
   - **What counts:** rejected files count, because checking them cost something. A 429 itself doesn't.
   - **Where it's kept:** `app.state.recent_uploads`, touched only while `UPLOAD_LOCK` is held, so it needs no lock of its own.
   - **The address** is the one uvicorn reports, `request.client.host`. uvicorn trusts `X-Forwarded-For` only from `FORWARDED_ALLOW_IPS`, which defaults to `127.0.0.1`. On Render that would be the proxy's address, one for every visitor.
-  - **Ship 2 sets `FORWARDED_ALLOW_IPS=*` on Render** (Raj's call). One shared allowance of 10 uploads an hour could block a management demo where several people try their own PDFs. A forged address only buys more unapproved uploads, which the lock and the size and chunk limits already bound.
+  - **Ship 2 sets `FORWARDED_ALLOW_IPS` on Render, so that uvicorn takes each visitor's address from Render's proxy** (Raj's call). One shared allowance of 10 uploads an hour could block a management demo where several people try their own PDFs. A forged address only buys more unapproved uploads, which the lock and the size and chunk limits already bound.
 - **Ship 2's tokens are named after their holders,** `raj` and one for Raj's referrer, not `demo`, so the history says who changed what.
 
 **Alternatives considered.**
@@ -851,7 +851,7 @@ Commits: the P1.2 commit in the backend; the dashboard is unchanged (its reviewe
 - **The tokens are static shared secrets:** no expiry and no roles. Any reviewer may make any change, and replacing a token means changing `REVIEWER_TOKENS` and restarting. Production would use single sign-on (OIDC) with roles and short-lived tokens. From P1.3 the dashboard keeps a token in the browser's session storage.
 - **Reads are public,** the audit log's questions and the history's reviewer names included, because this is a demo (`readme.md`, the security note).
 - **The upload limit lives in memory.** A restart or Render's sleep resets it.
-  - **On Render, per visitor only with `FORWARDED_ALLOW_IPS=*`.** Render's handling of an `X-Forwarded-For` value the visitor sends is unconfirmed: its staff wrote in 2021 that the first entry is the client's own; a user reported in 2024 that a visitor-supplied value is kept.
+  - **On Render, per visitor only with `FORWARDED_ALLOW_IPS` set.** Render's handling of an `X-Forwarded-For` value the visitor sends is unconfirmed: its staff wrote in 2021 that the first entry is the client's own; a user reported in 2024 that a visitor-supplied value is kept.
   - **Trusting the header from any peer is safe only because Render's proxy is the only way in.**
   - **Nothing limits `/query`,** where each question costs a model call.
 - **The history is append-only up to the database's owner,** who could drop the triggers. `alembic check` doesn't see triggers, so only `test_db.py` pins them.
@@ -1008,3 +1008,101 @@ Commits: the P1.3 commit in each repository. No migration.
   5. **Cold start:** with uvicorn stopped, the notice stays up while the page waits. Once uvicorn starts, the page loads with no error in between.
   6. **Query and Audit:** an off-topic question shows "No answer" and the timing line; an audit row's chunks show their approval and review date.
   7. **Asleep with a page open:** with the Query page open, stop uvicorn and ask a question. The notice comes up after a second. Start uvicorn: the answer arrives, with no manual retry.
+
+## 29 Nov 2026 · Ship 2: Phase 1 on production
+
+Commits: `main` fast-forwarded to the P1.3 commits (`cbbeef6` in the backend, `ed96b22` in the dashboard). This entry and the docs it updates are one commit on `upgrade`. Neon ran migration `0005`.
+
+**Context.** Phase 1 (P1.1–P1.3) needed four things on production before its code could run:
+- the `governance_events` table and its triggers (migration `0005`);
+- the reviewer tokens (`REVIEWER_TOKENS`);
+- the proxy setting the upload limit relies on (`FORWARDED_ALLOW_IPS`);
+- Render's Build Command, which puts the embedding model in the build (P0.4).
+
+Ship 2 set them up, shipped Phase 1, and checked it on the live site:
+- approvals that count from the next question;
+- an upload that answers come from;
+- a retirement with no restart;
+- reviewer sign-in and the governance history.
+
+**Decision.**
+- **The order, run by Raj:**
+  1. a Neon backup branch;
+  2. Neon migrated to `0005`, and checked;
+  3. Render's two new env vars and its Build Command;
+  4. the backend;
+  5. the dashboard.
+
+  The table had to exist before the backend deployed, and the new dashboard calls the new backend's `GET /reviewer` and `/governance-events`.
+- **Production has its own reviewer tokens,** one per holder: Raj and his referrer. The local token is refused there, as intended.
+- **The five problems the live checks found (below) go to Ship 2.1 on `upgrade`, not to hotfixes on `main`** (Raj's call). Ship 2.1 is three fixes and one measurement, tested and checked like any task.
+  - The refusal seen live goes to P3.2.
+  - The fix for slow retrieval waits for Ship 2.1's measurement (→ Ship 2.2).
+
+**Alternatives considered.**
+- **The local token on production too.** A leaked `.env` would then open production as well.
+- **Hotfixes committed straight to `main`.** Faster, but they would skip the branch, its CI and the hand checks. Nothing found blocks the demo from its main address.
+- **A CORS pattern matching `*.vercel.app`** for the dashboard's second address. It's one line, but anyone's Vercel project would be allowed too. Ship 2.1 names the address instead.
+- **Resending an upload by itself after no reply.** It may have gone through. A second upload would then be refused as a duplicate of a document that was in fact stored, and a second change would add a second event.
+
+**Consequences and limitations.**
+- **The five problems:**
+  1. **The dashboard's other Vercel address is refused by CORS.**
+     - **The address:** `https://compliance-dashboard-rajte.vercel.app`, Vercel's alias for the same deployment, isn't in the API's list.
+     - **What happens:** the browser hides every reply, so the page waits for `/health` for 5 minutes, then says "Backend unreachable".
+     - **Why it's confusing:** a disallowed origin looks exactly like a sleeping backend, because the browser gives a page no reason (→ Ship 2.1).
+  2. **A tab left open for about 3 hours sent an upload to the sleeping server.**
+     - **What happened:** the request woke the server but never reached the app. There was no "upload received" line, and the next request the app logged was a `/health` opened by hand, about 4 minutes after the app was ready.
+     - **What the page showed:** "Uploading…" for over 6 minutes. A reload and a second upload worked.
+     - **Why:** the dashboard waits for `/health` only when a page opens or after a read or a question fails, and a request has no time limit (→ Ship 2.1).
+  3. **Answers show raw Markdown,** `*` bullets and `**` bold (→ Ship 2.1).
+  4. **A refusal the evaluation doesn't show.**
+     - **What happened:** "How quickly must AI-related data requests be answered" came back BRONZE as a refusal (the model took 12.3 s). The evaluation's cached reply answers it from the draft (BRONZE, source not approved).
+     - **Why it matters:** Gemini varies between runs, and the evaluation replays its cached replies, so its refusal numbers are one sample per question (→ P3.2: ask each question several times against the live model and report the refusal rates).
+  5. **Retrieval takes 2.4–4.9 s per question on Render,** against about 0.06 s on a laptop (→ Ship 2.1 logs where the time goes; the fix → Ship 2.2).
+- **A restart has no downtime** (Manual Deploy → Restart service): the old instance answers until the new one is ready. P1.3's restart check therefore couldn't show the wake notice; the spin-down after 15 idle minutes did.
+- **The governance read takes about 100 ms on Render,** against 2 ms on a local Postgres. The audit write, also a round trip to Neon, took 6–69 ms, so most of the read's time is probably not the network *(inference)* (→ P3.2).
+- **Memory:** the deploy's start peaked at 370 MB of the 512, with 27 chunks; the upload's log line said 357 MB.
+- **Not checked:** how Render answers a request that arrives while it wakes: a 503 without CORS headers, or a request held until it's ready. Problem 2 shows that one request was never answered at all. Ship 2.1's live check watches the Network tab for it.
+- **The history starts at Ship 2:** governance changes made on production before it have no events.
+
+**How it was verified.** By Raj, on production, on 29 Nov.
+- **Neon:**
+  - a backup branch first;
+  - after `alembic upgrade head`, Neon was at `0005`, and `alembic check` printed "No new upgrade operations detected.";
+  - an approve with no token got 401, and `/governance-events` had a count of 0.
+- **The deploy:**
+  - the build log shows the model's download, and the start log none;
+  - the start logged "embedding model ready in 5.4 s" and "index ready in 8.3 s: 4 documents, 27 chunks, 0 failed; peak memory 370 MB";
+  - it also logged "reviewer tokens configured: 2", as each of the four starts since has.
+- **CI on `main`** (`gh run list`): all three runs passed.
+  - the backend's run 46244753295 on `cbbeef6`;
+  - the dashboard's run 46245982246 on `ed96b22` (lint, test, build);
+  - the scheduled keep-warm run 46250981803 on `cbbeef6`.
+- **Signed out:**
+  - the three smoke questions gave GOLD, SILVER (the expired retention policy) and BRONZE;
+  - Documents showed no governance buttons, but did show the sign-in line and the upload form;
+  - the Audit page showed local times.
+- **Signed in:**
+  - **tokens:** a wrong token and the local one were both refused with "That token wasn't accepted.". Raj's production token worked. His referrer's was accepted at `/reviewer`, and the dashboard named its reviewer; he signed out at once, changing nothing.
+  - **governance:** revoking `gdpr_ch3.txt` made the GOLD question BRONZE, "source not approved: gdpr_ch3.txt", and approving it again made it GOLD, with no restart. History showed both changes, by raj.
+- **Upload, then retire, with no restart:** `edps_breaches_factsheet.pdf` (3,801,357 bytes) was stored in 23.4 s, as 7 chunks, at a peak of 357 MB.
+  - its own question → BRONZE, answered from it;
+  - the breach question → BRONZE, with a point on the factsheet's 72-hour EDPS rule;
+  - retired → SILVER on the next question, with the EDPS point gone; the log said "7 chunks removed from the index";
+  - `/governance-events`: 3 events, all by raj, each with its state before and after.
+- **Restart:** no downtime. Afterwards there were 4 documents and 27 chunks: the retired factsheet stayed out.
+- **Spin-down and cold start:**
+  - the server stopped 15 minutes after the last request, logged as a normal shutdown;
+  - the next start took 42 s of imports (33–42 s over the three starts measured that day), then 10.2 s of startup, with the model ready at 6.4 s and a peak of 358 MB;
+  - a Documents page opened meanwhile got its `/health` answer 2 s after the app was ready, and its table loaded by itself, about a minute after the page was opened.
+- **Timings, 8 questions:**
+
+  | Step | Time |
+  |---|---|
+  | retrieval | 2.4–4.9 s |
+  | governance read | about 100 ms warm (101–301 ms) |
+  | model | 3.2–12.3 s |
+  | audit write | 6–69 ms |
+  | in all | 5.7–15.5 s |
+- **`FORWARDED_ALLOW_IPS`:** uvicorn's access lines show each visitor's own public address, with port 0, not an address inside Render. So the upload limit counts per visitor.
