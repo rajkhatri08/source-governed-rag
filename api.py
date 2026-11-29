@@ -312,6 +312,17 @@ def reviewer(request: Request, credentials: HTTPAuthorizationCredentials | None 
     return name
 
 
+@app.get("/reviewer")
+def current_reviewer(actor: str = Depends(reviewer)):
+    """The name of the reviewer whose token came with the request; otherwise the governance routes' 401.
+
+    The dashboard calls it when someone signs in, so a mistyped token is refused at once, not by the first change it
+    tries. It tells a caller nothing more than a 401 from the approve route already does.
+    """
+    logger.info(f"reviewer token checked: {actor}")
+    return {"reviewer": actor}
+
+
 @app.post("/documents/{filename}/approve")
 def approve(filename: str, actor: str = Depends(reviewer)):
     if not set_approved(filename, True, actor=actor):

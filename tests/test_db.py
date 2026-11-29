@@ -135,6 +135,15 @@ def test_a_document_is_read_with_its_id_retirement_and_text(database):
     assert db.read_document("missing.txt") is None
 
 
+def test_documents_are_listed_in_upload_order_even_after_one_of_them_changes(database):
+    store("first.txt")
+    store("second.txt")
+    # An UPDATE writes a new version of the row, which Postgres stores after the others: without an ORDER BY, the
+    # dashboard's table would move a document to the bottom each time a reviewer changed it.
+    db.set_approved("first.txt", True, actor="raj")
+    assert [d["filename"] for d in db.read_documents()] == ["first.txt", "second.txt"]
+
+
 def test_a_reinstated_document_is_active_again_and_unapproved_even_if_it_was_approved(database):
     document_id = store()
     db.set_approved("policy.txt", True, actor="raj")

@@ -166,12 +166,15 @@ def test_a_reinstate_while_another_document_is_being_indexed_is_503_before_anyth
 
 
 GOVERNANCE_CHANGES = ["approve", "unapprove", "retire", "reinstate"]
+# Each way a request can come without a valid reviewer token
+WITHOUT_A_VALID_TOKEN = [
+    {}, {"Authorization": "Bearer a-wrong-token"}, {"Authorization": f"Basic {RAJ_TOKEN}"}, {"Authorization": "Bearer"},
+]
+WITHOUT_A_VALID_TOKEN_IDS = ["no token", "a wrong token", "another scheme", "an empty token"]
 
 
 @pytest.mark.parametrize("action", GOVERNANCE_CHANGES)
-@pytest.mark.parametrize("headers", [
-    {}, {"Authorization": "Bearer a-wrong-token"}, {"Authorization": f"Basic {RAJ_TOKEN}"}, {"Authorization": "Bearer"},
-], ids=["no token", "a wrong token", "another scheme", "an empty token"])
+@pytest.mark.parametrize("headers", WITHOUT_A_VALID_TOKEN, ids=WITHOUT_A_VALID_TOKEN_IDS)
 def test_a_governance_change_without_a_valid_reviewer_token_is_401_before_anything_is_read(client, monkeypatch,
                                                                                            action, headers):
     for name in ("set_approved", "retire_document", "read_document", "remove_from_index"):
@@ -204,6 +207,37 @@ def test_the_dashboard_may_send_a_token_and_can_read_a_401(client):
     refused = client.post("/documents/policy.txt/approve", headers={"Origin": DASHBOARD})
     assert refused.status_code == 401
     assert refused.headers["access-control-allow-origin"] == DASHBOARD
+
+
+@pytest.mark.parametrize("headers, name", [(AS_RAJ, "raj"), (AS_SECOND, "reviewer2")])
+def test_signing_in_checks_the_token_and_names_its_reviewer(client, headers, name):
+    response = client.get("/reviewer", headers=headers)
+    assert response.status_code == 200
+    assert response.json() == {"reviewer": name}
+
+
+@pytest.mark.parametrize("headers", WITHOUT_A_VALID_TOKEN, ids=WITHOUT_A_VALID_TOKEN_IDS)
+def test_signing_in_without_a_valid_reviewer_token_gets_the_same_401_as_a_change(client, headers):
+    response = client.get("/reviewer", headers=headers)
+    assert response.status_code == 401
+    assert response.json() == {"detail": "a reviewer token is required"}
+    assert response.headers["www-authenticate"] == "Bearer"
+
+
+def test_with_reviewer_tokens_unset_or_malformed_no_one_can_sign_in(client, app_state):
+    app_state.reviewers = {}
+    assert client.get("/reviewer", headers=AS_RAJ).status_code == 401
+
+
+def test_the_dashboard_may_check_a_token_at_sign_in(client):
+    # A GET carrying Authorization is preflighted too: Authorization is never one of CORS's "simple" headers
+    preflight = client.options("/reviewer", headers={
+        "Origin": DASHBOARD, "Access-Control-Request-Method": "GET",
+        "Access-Control-Request-Headers": "authorization"})
+    assert preflight.status_code == 200
+    assert "authorization" in preflight.headers["access-control-allow-headers"].lower()
+    checked = client.get("/reviewer", headers={"Origin": DASHBOARD, **AS_RAJ})
+    assert checked.headers["access-control-allow-origin"] == DASHBOARD
 
 
 def test_past_the_hourly_upload_limit_an_address_gets_429_and_another_address_still_uploads(client, monkeypatch):

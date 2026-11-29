@@ -9,7 +9,7 @@ Most RAG systems answer from whatever text is most semantically similar to the q
 **Live demo:** https://compliance-dashboard-omega-amber.vercel.app
 **API:** https://source-governed-rag.onrender.com/docs
 
-> The backend runs on a free tier that sleeps after 15 minutes of inactivity. The first request may take 30–50 seconds.
+> The backend runs on a free tier that sleeps after 15 minutes of inactivity. The first request can take up to 2 minutes; the dashboard waits for it, with a notice.
 
 ---
 
@@ -184,6 +184,9 @@ Approving, revoking, retiring and reinstating a document need a **reviewer token
   - **What it records:** who made the change (the token's name), what it was, when (UTC), and the document's approval, retirement and review date before and after.
   - **One transaction:** the event is written with the change, so neither exists without the other.
   - **Append-only:** Postgres itself refuses to update, delete or truncate the table (triggers from migration 0005), so the history can only grow.
+- **The dashboard's sign-in** checks a pasted token with `GET /reviewer`, which names its reviewer, and keeps it in the browser tab's session storage until the tab closes.
+  - **Buttons:** Approve, Revoke, Retire and Reinstate are offered only while someone is signed in, and a 401 signs them out.
+  - **Not the protection:** hiding a button only avoids offering an action that would fail. The API refuses a change without a valid token, whatever the page shows.
 - **Uploads stay open,** so that anyone can try their own documents.
   - An upload always starts unapproved, so the worst a stranger can do is make related answers BRONZE until a reviewer retires the document.
   - Each client address may upload 10 times an hour, rejected files included; the 11th gets 429.
@@ -285,8 +288,9 @@ The frontend is a separate repository: [compliance-dashboard](https://github.com
 |---|---|---|
 | GET | `/health` | Always HTTP 200: `status` (`ok` or `degraded`), whether the database answers, documents and chunks indexed, and the documents that failed to index at startup, each with a reason |
 | POST | `/query` | Ask a question; returns answer, tier, reason, `refused` (true when there is no answer), warnings, sources, distances and `timings_ms` (retrieval, governance read, generation, audit write, total) |
-| GET | `/documents` | Document inventory with computed expiry status |
+| GET | `/documents` | Document inventory in upload order, with computed expiry status |
 | POST | `/upload` | Upload a `.txt` or `.pdf` (at most 10 MB, 300 pages and 300 chunks, or 100 chunks on the live server); stored in Postgres with its vectors, indexed immediately, unapproved by default |
+| GET | `/reviewer` | The name of the reviewer whose token is sent (reviewer token): the dashboard's sign-in check |
 | POST | `/documents/{filename}/approve` | Approve a document (reviewer token) |
 | POST | `/documents/{filename}/unapprove` | Revoke approval (reviewer token) |
 | POST | `/documents/{filename}/retire` | Retire a document (reviewer token): its chunks leave the index at once; its row, text and vectors are kept |
@@ -296,7 +300,7 @@ The frontend is a separate repository: [compliance-dashboard](https://github.com
 
 Errors, each with a plain message in `detail`:
 - `400` on an empty question, or an upload's name, owner, version or review date
-- `401` on approving, revoking, retiring or reinstating without a valid reviewer token
+- `401` on approving, revoking, retiring or reinstating, or checking a token at `/reviewer`, without a valid reviewer token
 - `404` on an unknown document
 - `409` on a duplicate filename, or on reinstating a document that isn't retired or whose text was never stored
 - `413` on an upload over 10 MB, a PDF over 300 pages, or a text over the chunk limit
@@ -333,21 +337,21 @@ These are real and worth stating plainly.
 
 **The model can ignore the refusal instruction.** A refusal is recognised by the token the prompt asks for (`NO_ANSWER_IN_CONTEXT`). A model that answers a question its sources don't cover, or refuses in its own words without the token, isn't caught: its reply is shown as an answer and tiered by its sources. In the P0.4 evaluation, each of the model's 14 refusals was the bare token and no answer refused in words ([docs/eval/p0.4.md](docs/eval/p0.4.md)), but that is 41 replies from one model version. A reply that mixes a partial answer with the token is refused, by design.
 
-**Reviewer tokens are static shared secrets.** A token never expires and can't be limited to some actions: there are no roles. It is sent with every change, and replacing one means changing `REVIEWER_TOKENS` and restarting. Production would use single sign-on (OIDC) with roles and short-lived tokens.
+**Reviewer tokens are static shared secrets.** A token never expires and can't be limited to some actions: there are no roles. It is sent with every change, and replacing one means changing `REVIEWER_TOKENS` and restarting. The dashboard keeps it in the tab's session storage, where any script running on the page can read it: a cross-site scripting bug would leak it. Production would use single sign-on (OIDC) with roles and short-lived tokens, kept where page scripts can't reach them.
 
 **The upload limit is per address, and kept in memory.** It resets whenever the server restarts or sleeps. On the live server, the address is the one Render's proxy passes on (`FORWARDED_ALLOW_IPS=*`). Render said in 2021 that this is the visitor's own, but a 2024 report by a user says a visitor can add one of their own, so a determined visitor may get a fresh allowance. The limit stops a careless flood, not a determined attacker. What bounds the harm is that every upload starts unapproved, within the size, page and chunk limits, one at a time.
 
 **The history is append-only up to the database's owner,** who could drop the triggers.
 
-**Tests check logic, not answers.** The unit tests cover the tier rules and their order, the refusal check, the chunker, PDF cleaning, every upload check, chunk ids, the audit row, the mapping of model failures to 503 (through the real Gemini SDK on a simulated network) and the CORS headers on error responses, reviewer tokens (missing, wrong, unset, malformed) and the upload limit. The database tests run against a real Postgres built by the migrations: storing an upload with its vectors, a duplicate refused by the database's own unique constraint, the clean-up after a failed index, the approve, revoke, retire and reinstate endpoints, a question's audit row, and an approval, a revocation, a retirement and a reinstatement each changing the next answer on the same index, with no restart. They also cover each change's governance event, written in the change's own transaction, and Postgres refusing to update, delete or truncate the history. CI runs them all on every push. Whether an answer is right is the evaluation's job, not the tests'. Still untested: two uploads of one name racing each other (the test reproduces the second insert, not the race), the startup handler as a whole (its parts are tested separately), and the dashboard's behaviour (CI only lints and builds it).
+**Tests check logic, not answers.** The unit tests cover the tier rules and their order, the refusal check, the chunker, PDF cleaning, every upload check, chunk ids, the audit row, the mapping of model failures to 503 (through the real Gemini SDK on a simulated network) and the CORS headers on error responses, reviewer tokens (missing, wrong, unset, malformed) and the upload limit. The database tests run against a real Postgres built by the migrations: storing an upload with its vectors, a duplicate refused by the database's own unique constraint, the clean-up after a failed index, the approve, revoke, retire and reinstate endpoints, a question's audit row, and an approval, a revocation, a retirement and a reinstatement each changing the next answer on the same index, with no restart. They also cover each change's governance event, written in the change's own transaction, and Postgres refusing to update, delete or truncate the history. CI runs them all on every push. Whether an answer is right is the evaluation's job, not the tests'. Still untested: two uploads of one name racing each other (the test reproduces the second insert, not the race), the startup handler as a whole (its parts are tested separately), and the dashboard's pages in a browser. CI lints and builds the dashboard, and unit-tests its API calls, its wait for `/health` and the text it builds from replies.
 
 **Heading detection is pattern-based.** The chunker recognises two kinds of heading: a line that is exactly `Art. N GDPR` (a long article is then split at its numbered paragraphs, `1.`, `2.` …) and a line starting `Section N.`. A document structured any other way — "Article 5", "§ 3", "1.1" — gets the fallback: lines packed into chunks of up to 1,000 characters. It splits only between lines, so in a hard-wrapped text file a chunk can end mid-paragraph, and a single line over 1,500 characters is cut into 1,000-character pieces overlapping by 50, wherever the cuts fall.
 
-**Audit rows written before the migration are incomplete.** They have no answer and no chunk hashes, and their chunk ids are the old positional ones (`chunk_5` meant whatever was sixth when the index was built), which no longer resolve. Their times are in the local time of whichever machine wrote them (IST or UTC) with no zone recorded, and a question with no relevant source shows a distance of `0.0` instead of none. They are left as they were written: the audit log is append-only.
+**Audit rows written before the migration are incomplete.** They have no answer and no chunk hashes, and their chunk ids are the old positional ones (`chunk_5` meant whatever was sixth when the index was built), which no longer resolve. Their times are in the local time of whichever machine wrote them (IST or UTC) with no zone recorded (the dashboard shows them as written, marked "time zone not recorded"), and a question with no relevant source shows a distance of `0.0` instead of none. They are left as they were written: the audit log is append-only.
 
 **An audit row identifies the text it used but doesn't keep it.** The content hash proves which text an answer was drawn from. If a document's text later changes, the hash shows that it changed, not what it said before. Keeping that would need a history of document versions.
 
-**Cold starts.** Render's free tier sleeps after 15 idle minutes, and the next request waits for a full start. Measured in Render's logs on 22 Nov, the app's own start took about 49 seconds: 29 s importing its libraries on a tenth of a CPU, then 20 s of startup, which included downloading the embedding model (79 MB) from S3 every time. A restart or deploy took about 3 minutes in all; the rest is Render's. From P0.4, Render's build downloads the model once, and a start loads it from disk. The 29 s of imports remain the largest part.
+**Cold starts.** Render's free tier sleeps after 15 idle minutes, and the next request waits for a full start. Measured in Render's logs on 22 Nov, the app's own start took about 49 seconds: 29 s importing its libraries on a tenth of a CPU, then 20 s of startup, which included downloading the embedding model (79 MB) from S3 every time. A restart or deploy took about 3 minutes in all; the rest is Render's. From P0.4, Render's build downloads the model once, and a start loads it from disk. The 29 s of imports remain the largest part. The dashboard waits out a wake-up: it asks `/health` every 3 seconds, with a notice up, and loads a page's data only once it has answered (for up to 5 minutes; after that, the page shows its own error). If the backend falls asleep while a page is open, a read or a question that gets no reply waits for `/health` again, with the notice, and is sent once more. An upload or a governance change isn't resent, because it may have gone through: the page shows the error.
 
 ---
 

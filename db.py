@@ -155,7 +155,9 @@ def read_log_db():
 
 def read_documents():
     session = Session()
-    rows = session.query(Document).all()
+    # In upload order. Without an ORDER BY, Postgres returns rows as they lie on disk, and an UPDATE stores a new
+    # version of the row after the others: each approval or retirement would move its document to the end.
+    rows = session.query(Document).order_by(Document.id).all()
     result = []
     for r in rows:
         result.append({

@@ -897,3 +897,114 @@ Commits: the P1.2 commit in the backend; the dashboard is unchanged (its reviewe
 - **The research behind the address question:**
   - uvicorn's proxy handling, read in its installed source;
   - Render's, from [its feedback page](https://feedback.render.com/features/p/send-the-correct-xforwardedfor): the 2021 staff reply and a 2024 user's test. A community thread on it didn't load.
+
+## 29 Nov 2026 · P1.3: reviewer sign-in, reinstate and history in the dashboard; pages that wait out a cold start
+
+Commits: the P1.3 commit in each repository. No migration.
+
+**Context.**
+- **The dashboard sent no reviewer token.** Since P1.2 its Approve, Revoke and Retire buttons got a 401, and showed nothing.
+- **A cold start broke every page.** `WakeNotice` asked `/health` once and hid on any result. While Render wakes the service, its proxy answers 503 without CORS headers, so the browser hides the reply and `fetch` just fails. The notice vanished, and each page's own request failed behind it.
+- **Replies weren't checked.** The pages called `res.json()` without `res.ok`, so an error's `detail` was never shown, and Render's HTML 502 threw.
+- **Missing UI.** Reinstate (P1.1), the governance history (P1.2), refusals and `timings_ms` (P0.4) had nothing in the dashboard.
+- **Rows jumped.** `GET /documents` had no `ORDER BY`. On the local `compliance`, rows came back in the order they were last updated: `draft_ai_policy.txt` (id 3) last, after its P1.2 approve and revoke. Each change moved its document to the bottom of the table.
+- **A tab left open while the backend slept** (Raj's check, after the first version of this task). The first version remembered for good that `/health` had answered. After 15 idle minutes, the next question failed at once with "Backend unreachable", and only a manual retry or a reload helped. A test reproduced it before the fix.
+
+**Decision.**
+- **One way to call the API,** `callApi` in `app/backend.js`.
+  - **It waits for the backend first:** `waitForBackend()`, one wait at a time, shared by every caller. It asks `/health` every 3 s, abandoning each attempt after 10 s (`AbortSignal.timeout`), until it answers 200. A failed fetch and any other status both mean "not yet".
+  - **It gives up after 5 minutes.** The page's own call then fails with its own error, instead of a notice that never goes away.
+  - **Shared by every caller:** the page loads, Ask, upload and sign-in all wait on it. React's Strict Mode runs each effect twice in development, and there is still one poll.
+  - **A backend that fell asleep since it last answered** (Raj's call). It looks like no reply at all (Render's spin-up 503, hidden by the browser for its missing CORS headers), or a 503 that isn't the API's own. The API's own 503s, the model busy or another document being indexed, don't count.
+    - **A read (any GET) or a question (`POST /query`)** then starts a new wait, with the notice up, and is sent once more when `/health` answers 200. It is sent once only, so a backend that is really down still ends in its error.
+    - **One new wait:** `backendLost` lets only the first request to notice start it. A request that fails later, though sent before that wait began, joins it.
+    - **An upload or a governance change is never resent:** it may have reached the backend before its reply was lost, so the page shows the error, as before.
+  - **It writes the token:** `Authorization: Bearer …`, the only place that does.
+  - **Every failure becomes an `ApiError`:**
+    - `status`: 0 when no reply came at all, which shows "Backend unreachable — it may be waking up, retry in a minute";
+    - `message`: the API's `detail` when it's a string, else a plain sentence naming the status (Render's HTML pages, FastAPI's 422 lists);
+    - `fromApi`: false in that second case. Upload and reinstate can take minutes, and when the reply isn't the API's, nobody knows whether the document was stored, so they add "reload in a few minutes to check".
+- **`WakeNotice`** appears for any wait that lasts over a second, so a warm backend shows nothing, and it hides when the wait ends.
+  - **When:** when a page opens (it starts that first wait itself, so the backend wakes while someone types a question), and whenever a request finds the backend asleep.
+  - **How it knows:** it reads the wait in progress (`currentWait`, numbered so that a new wait gets its own second) through `useSyncExternalStore`.
+  - **The text:** waking can take up to 2 minutes.
+- **Sign-in checks the token at once** (Raj's call): the new `GET /reviewer`, behind the same `api.reviewer` dependency as the four changes, returns `{"reviewer": <name>}` or the same 401.
+  - **The nav shows "Signed in as raj",** the name the history records, and a mistyped token is refused there, not by the first change.
+  - **The token and the name are kept in the tab's `sessionStorage`** (`app/reviewer.js`), so they're gone when the tab closes.
+  - **They're read through `useSyncExternalStore`,** React's hook for a store outside React.
+    - On Next.js's server pre-render there is no `sessionStorage`, so its server value, "signed out", keeps the first render the same as the server's HTML, and there is no hydration error.
+    - React 19's `react-hooks/set-state-in-effect` rule, an error in CI, rules out reading storage in an effect.
+- **The Documents page.**
+  - **Reviewer-only buttons:** Approve, Revoke, Retire and Reinstate (for retired rows) appear only while someone is signed in. Upload stays open to everyone.
+  - **One `change()` for all four:**
+    - one change at a time, its row showing "Approving…" or "Reinstating…";
+    - a 401 signs the reviewer out, with "The API refused your reviewer token…";
+    - every other error is shown in the API's words;
+    - afterwards the list is fetched again, whether the change worked or not.
+  - **Reinstate:** asks first, because the document comes back unapproved and can take minutes, and shows a pending line while it runs.
+  - **History, for everyone:** each row's history comes from `/governance-events?filename=…`, one line per event: local time · actor · action: before → after.
+  - **The fetches are effects:** the list (refetched through a `reloads` counter) and the open history. Each uses react.dev's `ignore` flag, so an older, slower reply can't overwrite a newer one, or show under another document.
+- **The Query page:** a refusal is shown as "No answer: …", not as an answer. A small line says "answered in 1.8 s · retrieval … · governance … · model … · audit write …", leaving out steps that didn't run.
+- **The Audit page:** each chunk shows the approval and review date its document had when the tier was decided (rows from P1.1 on).
+- **Times in the viewer's own time zone,** on the Audit page and in History alike (`readableTime`, after Raj's hand checks), instead of the raw ISO string. Audit rows written before P0.2 recorded no zone: the writing machine's clock, IST or UTC. Their times can't be converted honestly, so they are shown as written, marked "(time zone not recorded)". Read as local time, a row written on Render would have looked 5½ hours off to a viewer in India.
+- **`GET /documents` is ordered by id:** upload order.
+- **Dashboard tests without a new dependency:** Node's own runner (`npm test`) tests `app/backend.js` and `app/format.js`, which hold no React for that reason. `"type": "module"` in `package.json` lets Node read `app/*.js` as ES modules; every config file was already `.mjs`. CI runs lint, test, build.
+
+**Alternatives considered.**
+- **No check at sign-in.** No backend change, but a mistyped token would show buttons that all fail, and the nav couldn't name the reviewer.
+- **Checking a token by sending a change.** It would record an event, and the history is append-only.
+- **Polling inside each page.** Every page would repeat the same loop. With one promise per tab, a page reached by a link doesn't ask `/health` again.
+- **Remembering for good that the backend answered** (this task's first version). It was simpler, but after a sleep the next question failed and needed a manual retry.
+- **Resending every request that got no reply.** An upload or a governance change may have gone through before its reply was lost. Resending it could store a document twice or record a second event in an append-only history.
+- **Retrying until it works.** Once, after `/health` has answered: a backend that is really down must still end in an error, not in a page that keeps trying.
+- **Reading `sessionStorage` in `useState` or `useEffect`.** The first gives a hydration mismatch, the second fails CI's lint.
+- **Sorting by filename in the dashboard.** No backend change, but alphabetical rather than upload order, and the API's order would still drift.
+- **Vitest or Jest with Testing Library.** They would test the pages themselves, but add development dependencies. Node's runner needs none.
+
+**Consequences and limitations.**
+- **The token in `sessionStorage`:** any script on the page can read it, so a cross-site scripting bug would leak it. It is per tab: a new tab needs a new sign-in. It never goes into a URL or a log. `readme.md`'s limitation says so.
+- **`GET /reviewer` tells nothing a 401 from Approve didn't already.** The tokens are 256-bit, so trying them is hopeless.
+- **The pages themselves are untested in a browser;** their helpers are unit-tested.
+- **Full reload:** a signed-in reviewer sees "Reviewer sign-in" for a moment, until the page has hydrated.
+- **The list can be briefly stale:** after a change, it is fetched again, so the row's buttons come back a moment before its new status shows.
+- **The history starts with P1.2:** changes made before Ship 2 have none on production.
+- **A resent question can be answered twice:** two audit rows and two model calls, if the first reached the backend after all and only its reply was lost. After Render's spin-up 503, which comes from the proxy, it hadn't reached the app.
+- **If Render holds a request while it wakes, instead of answering 503,** nothing fails: the question waits on "Thinking…" without the notice, and the answer still comes.
+- **Only no reply and a 503 that isn't the API's count as asleep.** A 502 or 504 page from Render's proxy is shown as an error.
+- **Ship 2's order:** the backend deploys first, as the ship procedure says. The new dashboard on the old backend would get 404 at sign-in and for the history.
+
+**How it was verified.**
+- **pytest:** 339 passed against `compliance_test`, against 330 before. The 9 new tests:
+  - **`GET /reviewer`:** each reviewer's own name; the four 401s; none configured; the CORS preflight for a GET carrying `Authorization`.
+  - **The order:** `read_documents` keeps upload order after an approve. It failed before the fix, with `['second.txt', 'first.txt']`.
+- **`npm test`:** 26 passed, with a 10 s limit per test. `fetch` is replaced for the whole test file, so no test can reach a real server.
+  - **`backend.js`:** JSON on success; the API's `detail` and status; Render's HTML 502 and FastAPI's 422 list as plain messages; the Bearer header only with a token; JSON and form bodies.
+  - **A backend that fell asleep:**
+    - a question that gets no reply is asked again after a new `/health` 200, in that order;
+    - a read that gets Render's 503 page is sent again;
+    - the API's own 503 ("model unavailable") is shown at once;
+    - an upload and an approve that get no reply are each sent once only;
+    - a read is resent only once;
+    - two requests that fail together share one new wait, which `currentWait` reports while it lasts.
+  - **Polling:** through failed fetches and a 503 to the first 200; a hung attempt aborted by its timeout; giving up at the limit; one promise for every caller.
+  - **`format.js`:** the timing line with and without skipped steps; each action's summary, a no-op approve and `approved: null`; an audit chunk with governance, with NULLs, and from before P1.1.
+  - **Times, read as a viewer in India:** UTC shown in local time (05:12 → 10:42); a zone-less time shown as written and marked; no time → "—".
+- **Deliberate breaks, each caught:**
+  - **The abort signal removed from `healthAnswers`:** the timeout test fails. It first passed even without the signal, so it now checks the abort happened.
+  - **Every failing request starting its own wait:** the shared-wait test fails. At first its failure hung the rest of the file, because it answered only one of the held `/health` requests. It now answers them all, and the break fails in under a second.
+  - **Uploads and changes resent:** their test fails.
+  - **The API's own 503 counted as asleep:** the "model unavailable" test fails.
+  - **A zone-less time treated as UTC and converted:** the test for times written before P0.2 fails.
+- **Over a real network** (a throwaway script, Node's own `fetch`, a local HTTP server):
+  - a question was answered, then the server stopped, and the question asked again;
+  - 2 s later `currentWait()` was 2, the second wait;
+  - the server came back at 4 s, and the answer arrived at 6.1 s with no manual retry.
+- **`npm run lint`:** exit 0. **`npm run build`:** compiled, and all four pages pre-rendered on the server, the signed-out path of `useReviewer` included.
+- **By hand (Raj), locally, on 29 Nov: all seven passed.** They ran before the change to times, which only changes how a time is written. The checks:
+  1. **Signed out:** no governance buttons; History opens; upload works.
+  2. **Sign-in:** a wrong token is refused at once; the right one shows the reviewer's name; closing the tab signs out.
+  3. **Approve:** the next answer is GOLD; History names the reviewer; the row stays in place.
+  4. **Retire, then Reinstate:** it comes back unapproved, after the pending line; History shows both changes.
+  5. **Cold start:** with uvicorn stopped, the notice stays up while the page waits. Once uvicorn starts, the page loads with no error in between.
+  6. **Query and Audit:** an off-topic question shows "No answer" and the timing line; an audit row's chunks show their approval and review date.
+  7. **Asleep with a page open:** with the Query page open, stop uvicorn and ask a question. The notice comes up after a second. Start uvicorn: the answer arrives, with no manual retry.
