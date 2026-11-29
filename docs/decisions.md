@@ -542,7 +542,7 @@ Commits: `5c77ebd` (the docs updated with the measurement) and the one that adds
 
 **Context.** P0.3b set the chunk limit's default to 300 from an estimate of about 2 s per chunk on Render (about 10 minutes for 300 chunks), to be timed at Ship 1. At Ship 1, uploading `bert_two_column.pdf` (16 pages, 71 chunks) to production took 3 min 34 s for the whole request: about 3.0 s per chunk. At that rate a 300-chunk upload would take about 15 minutes.
 
-**Decision.** The live server's upload limit is 100 chunks, set on Render through the environment variable `MAX_UPLOAD_CHUNKS`, so an upload there takes about 5 minutes at most. The code's default stays 300 for local use, where 300 chunks embed in about 17 seconds on a laptop.
+**Decision.** Render runs with `MAX_UPLOAD_CHUNKS=100`, set as an environment variable, so an upload there takes about 5 minutes at most. The code's default stays 300 for local use, where 300 chunks embed in about 17 seconds on a laptop.
 
 **Alternatives considered.**
 - **Keep 300 on Render.** An upload could take about 15 minutes, and every other upload would get a 503 meanwhile, since one upload runs at a time.
@@ -834,7 +834,7 @@ Commits: the P1.2 commit in the backend; the dashboard is unchanged (its reviewe
   - **What counts:** rejected files count, because checking them cost something. A 429 itself doesn't.
   - **Where it's kept:** `app.state.recent_uploads`, touched only while `UPLOAD_LOCK` is held, so it needs no lock of its own.
   - **The address** is the one uvicorn reports, `request.client.host`. uvicorn trusts `X-Forwarded-For` only from `FORWARDED_ALLOW_IPS`, which defaults to `127.0.0.1`. On Render that would be the proxy's address, one for every visitor.
-  - **Ship 2 sets `FORWARDED_ALLOW_IPS` on Render, so that uvicorn takes each visitor's address from Render's proxy** (Raj's call). One shared allowance of 10 uploads an hour could block a management demo where several people try their own PDFs. A forged address only buys more unapproved uploads, which the lock and the size and chunk limits already bound.
+  - **Ship 2 sets `FORWARDED_ALLOW_IPS=*` on Render** (Raj's call). One shared allowance of 10 uploads an hour could block a management demo where several people try their own PDFs. A forged address only buys more unapproved uploads, which the lock and the size and chunk limits already bound.
 - **Ship 2's tokens are named after their holders,** `raj` and one for Raj's referrer, not `demo`, so the history says who changed what.
 
 **Alternatives considered.**
@@ -851,7 +851,7 @@ Commits: the P1.2 commit in the backend; the dashboard is unchanged (its reviewe
 - **The tokens are static shared secrets:** no expiry and no roles. Any reviewer may make any change, and replacing a token means changing `REVIEWER_TOKENS` and restarting. Production would use single sign-on (OIDC) with roles and short-lived tokens. From P1.3 the dashboard keeps a token in the browser's session storage.
 - **Reads are public,** the audit log's questions and the history's reviewer names included, because this is a demo (`readme.md`, the security note).
 - **The upload limit lives in memory.** A restart or Render's sleep resets it.
-  - **On Render, per visitor only with `FORWARDED_ALLOW_IPS` set.** Render's handling of an `X-Forwarded-For` value the visitor sends is unconfirmed: its staff wrote in 2021 that the first entry is the client's own; a user reported in 2024 that a visitor-supplied value is kept.
+  - **On Render, per visitor only with `FORWARDED_ALLOW_IPS=*`.** Render's handling of an `X-Forwarded-For` value the visitor sends is unconfirmed: its staff wrote in 2021 that the first entry is the client's own; a user reported in 2024 that a visitor-supplied value is kept.
   - **Trusting the header from any peer is safe only because Render's proxy is the only way in.**
   - **Nothing limits `/query`,** where each question costs a model call.
 - **The history is append-only up to the database's owner,** who could drop the triggers. `alembic check` doesn't see triggers, so only `test_db.py` pins them.
@@ -1016,7 +1016,7 @@ Commits: `main` fast-forwarded to the P1.3 commits (`cbbeef6` in the backend, `e
 **Context.** Phase 1 (P1.1–P1.3) needed four things on production before its code could run:
 - the `governance_events` table and its triggers (migration `0005`);
 - the reviewer tokens (`REVIEWER_TOKENS`);
-- the proxy setting the upload limit relies on (`FORWARDED_ALLOW_IPS`);
+- the proxy setting the upload limit relies on (`FORWARDED_ALLOW_IPS=*`);
 - Render's Build Command, which puts the embedding model in the build (P0.4).
 
 Ship 2 set them up, shipped Phase 1, and checked it on the live site:
