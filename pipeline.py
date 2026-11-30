@@ -14,7 +14,8 @@ from db import log_query_db, read_governance, read_stored_vectors
 from generate import generate_answer
 from govern import NO_RELEVANT_SOURCE, RELEVANCE_CUTOFF, classify, is_refusal, source_warnings
 from ingest import chunk_document
-from retrieve import EMBEDDING_MODEL, add_to_index, content_hash, embed, make_chunk_id, search_by_vector
+from retrieve import (EMBEDDING_MODEL, add_to_index, content_hash, embed, embed_question, make_chunk_id,
+                      search_by_vector)
 
 logger = logging.getLogger(__name__)
 
@@ -167,9 +168,9 @@ def answer_question(question: str, collection: Collection, client: genai.Client,
     error propagates before the model is asked: no answer without its governance.
     """
     started = time.perf_counter()
-    # Retrieval in its two steps, timed apart for the log: embedding the question, then searching the index by its
-    # vector (retrieve.search, in two halves).
-    question_vector = embed([question])[0]
+    # Retrieval in its two steps, timed apart for the log: embedding the question (at its own length), then searching
+    # the index by its vector (retrieve.search, in two halves).
+    question_vector = embed_question(question)
     embedding_ms = ms_since(started)
     search_started = time.perf_counter()
     all_texts, all_ids, all_distances, all_metas = search_by_vector(collection, question_vector, TOP_K)

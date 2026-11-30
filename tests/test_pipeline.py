@@ -231,15 +231,15 @@ def test_timings_cover_each_step_in_whole_milliseconds(logged):
 def test_the_question_is_embedded_once_and_the_index_searched_by_its_vector(logged, monkeypatch):
     embedded = []
 
-    def embed(texts: list[str]) -> list[list[float]]:
-        embedded.append(texts)
-        return [[0.5, 0.25] for _ in texts]
+    def embed_question(question: str) -> list[float]:
+        embedded.append(question)
+        return [0.5, 0.25]
 
-    monkeypatch.setattr(pipeline, "embed", embed)
+    monkeypatch.setattr(pipeline, "embed_question", embed_question)
     collection = FakeCollection([(TEXTS[0], IDS[0], 0.785, METAS[0])])
     pipeline.answer_question("How fast must a breach be reported?", collection, None, today=TODAY,
                              generate=answers("Within 72 hours."))
-    assert embedded == [["How fast must a breach be reported?"]]
+    assert embedded == ["How fast must a breach be reported?"]
     assert collection.queried_with == [[0.5, 0.25]]
 
 
@@ -350,6 +350,7 @@ def stored_vectors(monkeypatch) -> dict:
     monkeypatch.setattr(pipeline, "read_stored_vectors",
                         lambda document_id, model: vectors.get((document_id, model), {}))
     monkeypatch.setattr(pipeline, "embed", lambda texts: [FRESH for _ in texts])
+    monkeypatch.setattr(pipeline, "embed_question", lambda question: FRESH)  # a question's vector, for FakeCollection
     return vectors
 
 

@@ -1,6 +1,9 @@
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
+import pytest
+
 import retrieve
 
 
@@ -30,22 +33,86 @@ def test_the_model_lives_inside_the_project_so_the_build_can_ship_it():
     assert Path(retrieve.EMBEDDER.DOWNLOAD_PATH).is_relative_to(project)
 
 
-def test_a_search_embeds_the_question_with_the_shared_model_then_searches_by_its_vector(monkeypatch):
-    collection = retrieve.new_index()  # made before the model is replaced: Chroma checks the model it is given
+def test_a_search_embeds_the_question_then_searches_the_index_by_its_vector(monkeypatch):
+    collection = retrieve.new_index()
     retrieve.add_to_index(collection, ["a.txt::0::x", "b.txt::0::y"], ["near", "far"],
                           [{"source": "a.txt"}, {"source": "b.txt"}], [[0.5, 0.25], [3.0, 4.0]])
     asked = []
 
-    def model(texts):
-        asked.append(texts)
-        return [Vector([0.5, 0.25]) for _ in texts]
+    def embed_question(question: str) -> list[float]:
+        asked.append(question)
+        return [0.5, 0.25]
 
-    monkeypatch.setattr(retrieve, "EMBEDDER", model)
+    monkeypatch.setattr(retrieve, "embed_question", embed_question)
     texts, ids, distances, metas = retrieve.search(collection, "how fast must a breach be reported", 2)
-    assert asked == [["how fast must a breach be reported"]]
+    assert asked == ["how fast must a breach be reported"]
     assert (texts, ids, metas) == (["near", "far"], ["a.txt::0::x", "b.txt::0::y"],
                                    [{"source": "a.txt"}, {"source": "b.txt"}])
     assert distances[0] == 0.0
+
+
+class Encoding:
+    """What the model's tokenizer gives for a text: its token ids and attention mask, padded (here to 8, not 256)."""
+
+    def __init__(self, ids: list[int], attention_mask: list[int]):
+        self.ids = ids
+        self.attention_mask = attention_mask
+
+
+class RecordingSession:
+    """Stands in for the model's ONNX Runtime session: it keeps each input it is given, and answers with one fixed
+    vector per token."""
+
+    def __init__(self, token_vectors: list[list[float]]):
+        self.token_vectors = token_vectors
+        self.inputs = []
+
+    def run(self, output_names, inputs: dict) -> list:
+        self.inputs.append(inputs)
+        tokens = inputs["input_ids"].shape[1]
+        return [np.array([self.token_vectors[:tokens]], dtype=np.float32)]
+
+
+def test_a_question_is_embedded_at_its_own_length_not_padded_to_256(monkeypatch):
+    # Three real tokens, then padding. If the padding reached the model, its two [9, 9] vectors would pull the mean.
+    session = RecordingSession([[3.0, 0.0], [1.0, 2.0], [2.0, 4.0], [9.0, 9.0], [9.0, 9.0]])
+    downloads = []
+    model = SimpleNamespace(
+        tokenizer=SimpleNamespace(encode=lambda text: Encoding([101, 2129, 102, 0, 0, 0, 0, 0], [1, 1, 1, 0, 0, 0, 0, 0])),
+        model=session,
+        _download_model_if_not_exists=lambda: downloads.append(True),
+    )
+    monkeypatch.setattr(retrieve, "EMBEDDER", model)
+    vector = retrieve.embed_question("how fast")
+
+    [inputs] = session.inputs
+    assert inputs["input_ids"].tolist() == [[101, 2129, 102]]  # only the question's own tokens
+    assert inputs["attention_mask"].tolist() == [[1, 1, 1]]
+    assert inputs["token_type_ids"].tolist() == [[0, 0, 0]]
+    assert all(array.dtype == np.int64 for array in inputs.values())
+    assert downloads == [True]  # as Chroma's own call does first: the files are fetched if they are missing
+    # The mean of the three tokens' vectors is [2, 2], and at length 1, [0.7071…, 0.7071…]
+    assert vector == pytest.approx([2 ** -0.5, 2 ** -0.5])
+    assert all(isinstance(value, float) for value in vector)
+
+
+def test_the_model_runs_on_one_thread_with_only_the_cpu_provider(monkeypatch):
+    made = []
+
+    class InferenceSession:
+        def __init__(self, path: str, sess_options, providers: list[str]):
+            made.append((path, sess_options, providers))
+
+    monkeypatch.setattr(retrieve.onnxruntime, "InferenceSession", InferenceSession)
+    retrieve.OneThreadMiniLM().model  # building the session is all this test needs
+
+    [(path, options, providers)] = made
+    assert path == str(retrieve.MODEL_FOLDER / "onnx" / "model.onnx")
+    assert providers == ["CPUExecutionProvider"]
+    assert (options.intra_op_num_threads, options.inter_op_num_threads) == (1, 1)
+    # Chroma's own settings, so the model's arithmetic is as before
+    assert options.graph_optimization_level == retrieve.onnxruntime.GraphOptimizationLevel.ORT_ENABLE_ALL
+    assert options.log_severity_level == 3
 
 
 class Session:

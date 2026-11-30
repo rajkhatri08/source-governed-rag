@@ -451,9 +451,9 @@ def stored_client(database, monkeypatch) -> TestClient:
                    "reviewers": REVIEWERS, "recent_uploads": {}})
     monkeypatch.setattr(api.app, "state", state)
     monkeypatch.setattr(api, "embed", fake_embed)
-    # A question is embedded with fake_embed too, so every chunk in the index is at distance 0 from it, and the 79 MB
+    # A question gets fake_embed's vector too, so every chunk in the index is at distance 0 from it, and the 79 MB
     # model is never loaded
-    monkeypatch.setattr(pipeline, "embed", fake_embed)
+    monkeypatch.setattr(pipeline, "embed_question", lambda question: VECTOR)
     return TestClient(api.app)
 
 

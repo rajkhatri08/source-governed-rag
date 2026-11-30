@@ -57,8 +57,8 @@ def peak_memory_mb() -> float:
     return peak / (1024 * 1024) if sys.platform == "darwin" else peak / 1024
 
 
-# Where Linux records a container's CPU limit (its cgroup): one file in cgroup v2, two in cgroup v1. "10000 100000"
-# in cpu.max means 10 ms of CPU in every 100 ms, a tenth of a CPU. os.cpu_count() counts the machine's CPUs instead.
+# Where Linux records a container's CPU limit (its cgroup): one file in cgroup v2, two in cgroup v1. Render's cpu.max
+# says "15000 100000": 15 ms of CPU in every 100 ms, 0.15 of a CPU. os.cpu_count() counts the machine's CPUs instead.
 CPU_LIMIT_FILES = ("/sys/fs/cgroup/cpu.max", "/sys/fs/cgroup/cpu/cpu.cfs_quota_us",
                    "/sys/fs/cgroup/cpu/cpu.cfs_period_us")
 

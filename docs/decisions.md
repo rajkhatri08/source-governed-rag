@@ -1246,3 +1246,73 @@ Commits: `986f991` in the backend and `890796b` in the dashboard. They followed 
     Ship 2.2 addresses this: questions embedded at their own length, ONNX Runtime on one thread, and onnxruntime pinned.
   - **The AI-requests question** was answered from the draft this time (BRONZE, not refused), where at Ship 2 it was refused: the variation P3.2 will measure.
   - **Not checked live:** the old tab. It passed locally (hand check 3), so how Render answers a request while it wakes is still unobserved.
+
+## 29 Nov 2026 · Ship 2.2: questions embedded at their own length, ONNX Runtime on one thread, onnxruntime pinned
+
+Commits: the Ship 2.2 commit in the backend; the dashboard is unchanged. No migration, no env var change.
+
+**Context.** Ship 2.1's live split showed that embedding the question is 2.4–3.2 s of retrieval's 2.6–3.4 s on Render. Three things stood behind it:
+- **Padding:** Chroma's tokenizer pads every text to 256 tokens. So a question of 8–21 tokens (12.7 on average, over the 48 evaluation questions) cost as much as a full chunk.
+- **Threads:** the container may use 15 ms of CPU in every 100 ms of a machine with 8 CPUs, and ONNX Runtime chose its own number of threads. Under a quota, CPU a thread spends without moving the work along is still spent.
+- **No pinned version:** onnxruntime came with chromadb, unpinned: 1.32.0 on Render, 1.29.0 on the Mac.
+
+**Decision.**
+- **`OneThreadMiniLM`** (`retrieve.py`) subclasses Chroma's `ONNXMiniLM_L6_V2` and overrides only its `model` property.
+  - **The session:** one ONNX Runtime session with `intra_op_num_threads` and `inter_op_num_threads` at 1, and only `CPUExecutionProvider`. It keeps Chroma's log level and graph optimisation.
+  - **What else changes:** nothing. `EMBEDDER` is one of these, and Chroma's download check, tokenizer and own call are unchanged, so `embed()` (chunks, still padded) only gains the one-thread session.
+- **`embed_question`:**
+  1. Chroma's download check first, as Chroma's own call does.
+  2. Chroma's tokenizer, then the ids and mask cut to the question's own tokens (the mask's sum).
+  3. The session.
+  4. Mean pooling and scaling to length 1, as Chroma's own call does them: in float64, then float32.
+
+  `pipeline.answer_question` and `retrieve.search` use it, and `calibrate.py`, `evals/run_eval.py` and `evals/pdf_robustness.py` keep their call to `search`.
+- **Pinned in `requirements.txt`:**
+  - `onnxruntime==1.32.0`, what production already ran, so the live comparison changes only padding and threads;
+  - `numpy==2.5.2`, which `retrieve.py` now imports.
+
+  Both came with chromadb before, so they're pins, not new packages.
+- **`EMBEDDING_MODEL` is unchanged:** chunk vectors are bit-identical on one thread, and question vectors aren't stored, so startup keeps every stored vector.
+
+**Alternatives considered.**
+- **Chunks at their own length too,** through a subclass whose tokenizer doesn't pad. Chunks average 110 tokens of 256 in the seed documents, so an upload would take about half the CPU again. But not in this ship:
+  - stored vectors would then mix padded and unpadded ones;
+  - Chroma's own call could then take only one text at a time, because it builds one array from every text it's given.
+- **A thread count from the cgroup limit** (one per whole CPU the container may use, and ONNX Runtime's own choice without a limit). Local work would keep its speed, but production and local runs would then differ, for the same vectors.
+- **Pinning 1.29.0, the Mac's version.** Production would then change its ONNX Runtime and its threading in the same deploy, so the live before-and-after would mix the two.
+- **Keeping Azure's provider.** It runs none of this model, removing it is bit-identical, and the startup line is plainer without it.
+
+**Consequences and limitations.**
+- **Locally, chunk embedding is slower.**
+  - **Wall time:** 126–163 ms per chunk on one thread, against 59–99 ms on ONNX Runtime's own threads, over three runs on the 48 seed chunks. So uploads, `seed_eval_db.py`, `backfill_vectors.py` and `pdf_robustness.py` take up to about 2.5 times as long.
+  - **CPU:** about half (128–138 ms against 234–323 ms), and CPU is what Render rations.
+- **Question vectors move by up to 9.7e-8,** so a distance within about 2.4e-7 of the 1.2 cutoff could change side. None of the 48 evaluation questions is that close.
+- **The subclass relies on Chroma's internals:** its `model` property, its `tokenizer`, `_download_model_if_not_exists` and `DOWNLOAD_PATH`. chromadb is pinned, and two tests pin what the subclass and `embed_question` do.
+- **The numpy pin may move Render's numpy** at the next build.
+
+**How it was verified.**
+- **pytest:** 350 passed against `compliance_test`, against 348 before. The 2 new tests:
+  - **Own length:** with a fake tokenizer padding to 8 and a fake session, `embed_question` sends only the question's own tokens, as int64 with zero token types, and returns the normalised mean of their vectors. The padding's vectors would have pulled that mean away.
+  - **The session:** with a fake `InferenceSession`, `OneThreadMiniLM`'s session asks for one intra-op and one inter-op thread, only `CPUExecutionProvider`, Chroma's two settings, and the project's model file.
+
+  The question path in `test_pipeline.py` and `test_api.py` now fakes `pipeline.embed_question`.
+- **Deliberate breaks, each caught:**
+  - the padding kept: the own-length test fails;
+  - ONNX Runtime's own threads: the session test fails.
+- **Retrieval unchanged, on onnxruntime 1.32.0:**
+  - **Both paths, on one index** (the seed documents' 48 chunks, embedded the old way):
+    - all 48 evaluation questions gave the same top-5 ids, in the same order;
+    - question vectors were within 9.7e-8 and distances within 2.4e-7, and no chunk crossed 1.2;
+    - chunk vectors on one thread were bit-identical to the old ones, as they had been on 1.29.0, where the CPU provider alone was bit-identical to Azure + CPU too.
+  - **The evaluation, from its cache** (`evals/results/2026-11-29-ship2.2.json`): 0 model calls and 41 answers from the cache, so for every question the same chunks passed the filter. Scores: refusal 41/48, facts 25/34, tier 31/48, sources 22/34, as at P1.1.
+  - **Against P1.1's run** (onnxruntime 1.29.0, padded questions): every question's top 5 and passing chunks identical, in the same order, with its scores and tier identical and distances within 2.4e-7.
+- **Measured locally, per question:** 217 ms of CPU (55 ms wall) padded on ONNX Runtime's own threads, against 7.8 ms (7.3 ms wall) at its own length on one thread.
+- **The real startup, locally:**
+  - "ONNX Runtime 1.32.0: intra-op threads 1, inter-op threads 1 (0: its own choice), providers CPUExecutionProvider";
+  - the index from stored vectors, with no "re-embedding" line;
+  - a peak of 356 MB.
+- **By hand (Raj), locally, with uvicorn stopped and started again** (a reload would have kept the old onnxruntime loaded): **all three passed.**
+  1. **The start log:** "ONNX Runtime 1.32.0: intra-op threads 1, inter-op threads 1 (0: its own choice), providers CPUExecutionProvider".
+  2. **The three smoke questions:** GOLD, SILVER and BRONZE as before, with "embedding the question" a few ms in each "answered:" line.
+  3. **An upload:** a small .txt uploaded and answered from, and was then retired.
+- **Live, after the deploy:** pending.

@@ -39,7 +39,7 @@ Browser (Next.js / Vercel)
     v
 FastAPI (Render)
     |
-    +--> ChromaDB          in-memory vector store, all-MiniLM-L6-v2 via ONNX
+    +--> ChromaDB          in-memory vector store, all-MiniLM-L6-v2 via ONNX (one thread)
     +--> Gemini 3.6 Flash  grounded generation
     +--> PostgreSQL (Neon) document text and metadata + audit log
 ```
@@ -325,7 +325,7 @@ These are real and worth stating plainly.
 
 **Uploads are slow on the free server.** Embedding takes about 0.2 CPU-seconds per chunk on a laptop. On Render's free instance, a 16-page PDF of 71 chunks took 3 minutes 34 seconds from upload to searchable, about 3 seconds per chunk (timed 22 Nov), and a PDF of 7 chunks 23.4 seconds, with the server's memory peaking at 357 MB (29 Nov). The live server therefore limits uploads to 100 chunks, about 5 minutes; a longer document is refused within seconds and must be split into smaller files. Reinstating a retired document whose vectors were never stored embeds it again, just as slowly; one at a time, like uploads.
 
-**Answers are slow on the free server.** On 29 Nov, 8 questions on the live server took 5.7–15.5 seconds each: the model 3.2–12.3 s, retrieval 2.4–4.9 s (against about 0.06 s on a laptop), the governance read about 100 ms and the audit write 6–69 ms. The server may use 15 ms of CPU in every 100 ms (its container's limit, 0.15 of one CPU), and embedding the question is most of retrieval: 2.4–3.2 s of 2.6–3.4 s over 5 questions, against 0.1–0.2 s for searching the index. The embedding model pads every text to 256 tokens, so a short question costs as much as a full chunk.
+**Answers are slow on the free server.** On 29 Nov, 8 questions on the live server took 5.7–15.5 seconds each: the model 3.2–12.3 s, retrieval 2.4–4.9 s (against about 0.06 s on a laptop), the governance read about 100 ms and the audit write 6–69 ms. The server may use 15 ms of CPU in every 100 ms (its container's limit, 0.15 of one CPU), and embedding the question is most of retrieval: 2.4–3.2 s of 2.6–3.4 s over 5 questions, against 0.1–0.2 s for searching the index. The embedding model pads every text to 256 tokens, so a short question cost as much as a full chunk. From Ship 2.2 a question is embedded at its own length, and the model runs on one thread, which on a CPU share wastes less of it. Locally that's 7.8 ms of CPU per question instead of 217, for the same chunks, in the same order, on the 48 evaluation questions. Chunks are still padded: with one thread an upload's embedding uses about half the CPU, but locally takes up to 2.5 times as long.
 
 **Tables come through as lines.** pypdf reads a table row by row, and rows are packed into chunks with their neighbours, so a question answered by one row competes with prose on the same topic.
 
