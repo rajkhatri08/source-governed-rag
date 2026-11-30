@@ -26,7 +26,7 @@ Database: PostgreSQL. Local Postgres 18 for development; **Neon (Singapore) is p
 
   If none is left, it's the "no relevant source" path, without the model. If Postgres can't be read, the error propagates (500) before the model is asked.
 - **Refusals (P0.4).** The prompt asks for `NO_ANSWER_IN_CONTEXT` when the context lacks the answer. `govern.is_refusal` counts a reply holding that token anywhere, or holding no text, as a refusal. The answer, in the response and in the audit row, then becomes `pipeline.REFUSAL_ANSWER`. `refused` is also true when no chunk passed.
-- **Timings.** `timings_ms` = `{retrieval, governance, generation, audit_write, total}` in whole ms; `governance` is `None` when no chunk passed (nothing read), `generation` when the model wasn't asked. One INFO line per question logs them, never the question; from Ship 2.1 it ends "retrieval: embedding the question X ms, searching the index Y ms" (only the log has that split, not `timings_ms`). The governance read measured a median of 2 ms on local Postgres (P1.1 eval run), and about 100 ms warm on Render (101–301 ms over 8 questions at Ship 2, where the audit write took 6–69 ms).
+- **Timings.** `timings_ms` = `{retrieval, governance, generation, audit_write, total}` in whole ms; `governance` is `None` when no chunk passed (nothing read), `generation` when the model wasn't asked. One INFO line per question logs them, never the question; from Ship 2.1 it ends "retrieval: embedding the question X ms, searching the index Y ms" (only the log has that split, not `timings_ms`). The governance read measured a median of 2 ms on local Postgres (P1.1 eval run), and 5–8 ms on Render since Ship 2.2. Before that it was about 100 ms there (101–301 ms at Ship 2), but that was the CPU quota's wait: with the embedding using up each 100 ms period's 15 ms, the read waited for the next period.
 
 The audit row (`db.new_audit_entry`) records the answer and each chunk used as `{chunk_id, source, content_hash, distance, approved, review_date}` in `chunks`: from P1.1, the last two are the state its document had when the tier was decided. `top_distance` is `None` when nothing passed, never `0.0`, and `created_at` is UTC (`timestamptz`). `sources` and the old zone-less `timestamp` are still written for code from before P0.2. `GET /audit` sorts by id and returns `null` for fields that rows from before P0.2 lack.
 
@@ -121,7 +121,7 @@ Embedding: one instance, `retrieve.EMBEDDER`, of `retrieve.OneThreadMiniLM`, ser
 - **Why only the CPU provider:** Azure's runs none of this model, and dropping it is bit-identical too. Both were measured on 48 chunks, with onnxruntime 1.29.0 and 1.32.0.
 - **Questions at their own length (Ship 2.2):** `retrieve.embed_question` uses Chroma's tokenizer, cuts the ids and mask to the question's own tokens (the tokenizer pads every text to 256), runs the session, then pools and scales as Chroma does.
   - **Unchanged results:** on the 48 eval questions, the vectors are within 9.7e-8 of the padded ones, with the same top 5 in the same order and distances within 2.4e-7.
-  - **The cost:** 7.8 ms of CPU locally, against 217 ms.
+  - **The cost:** 7.8 ms of CPU locally, against 217 ms. On Render, 5–6 ms per question once warm (430 ms for the first after a start), against 2.4–3.2 s before.
   - **Chunks:** `embed` is still Chroma's own padded call, on the one-thread session.
 - **Pinned in `requirements.txt` (Ship 2.2):** `onnxruntime==1.32.0` and `numpy==2.5.2`, both of which `retrieve.py` imports. Before that, Render took onnxruntime 1.32.0 while the Mac had 1.29.0.
 - **The index's distance:** `new_index` passes it as the collection's embedding function with L2 pinned (`DISTANCE`); Chroma would pick cosine for it, and the 1.2 cutoff assumes L2.
@@ -259,6 +259,14 @@ MAX_UPLOAD_CHUNKS=2000 python -m evals.pdf_robustness   # the PDF test set (--ex
   - **Over 5 questions:**
     - embedding the question took 2.4–3.2 s of retrieval's 2.6–3.4 s;
     - searching the index and the governance read took near-whole multiples of 100 ms, as a 15 ms-per-100 ms quota makes them (→ Ship 2.2).
+- State on 30 Nov, after Ship 2.2: production runs backend `3e5d980` (frontend still `890796b`).
+  - **The start log:**
+    - "ONNX Runtime 1.32.0: intra-op threads 1, inter-op threads 1 (0: its own choice), providers CPUExecutionProvider";
+    - the embedding model ready in 1.9 s and the index in 4.7 s, a peak of 355 MB; the app's own startup about 5 s (about 11 s before).
+  - **Three questions:**
+    - embedding the question 5–6 ms (430 ms for the first after the start);
+    - searching 1–22 ms, the governance read 5–8 ms, so off the 100 ms steps;
+    - 2.8–4.6 s in all, 2.8–4.1 s of it the model.
 - `audit_log` has two time columns: `timestamp` (old, no zone, the writing machine's clock: IST from the Mac, UTC on Render) and `created_at` (UTC, from P0.2).
 - Raj runs migrations and backfills against Neon himself, by hand, during a ship checkpoint. Never do it for him.
 - Tests use a disposable local database, `compliance_test` (`TEST_DATABASE_URL` in `.env`; on CI, a service container). `conftest.py` refuses a `neon.tech` host and any other database name. Its schema comes only from `alembic -x db=test upgrade head`, and it stays empty: each test's writes are rolled back, and nothing ever deletes from it. State on 29 Nov: created by Raj, built by the migrations to `0005` (`alembic check` clean), empty after every run.

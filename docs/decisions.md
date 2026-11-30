@@ -1249,7 +1249,7 @@ Commits: `986f991` in the backend and `890796b` in the dashboard. They followed 
 
 ## 29 Nov 2026 · Ship 2.2: questions embedded at their own length, ONNX Runtime on one thread, onnxruntime pinned
 
-Commits: the Ship 2.2 commit in the backend; the dashboard is unchanged. No migration, no env var change.
+Commits: `3e5d980` in the backend, pushed with `82edacb` (Ship 2.1's live record); the dashboard is unchanged. The live results below are a later docs commit. No migration, no env var change.
 
 **Context.** Ship 2.1's live split showed that embedding the question is 2.4–3.2 s of retrieval's 2.6–3.4 s on Render. Three things stood behind it:
 - **Padding:** Chroma's tokenizer pads every text to 256 tokens. So a question of 8–21 tokens (12.7 on average, over the 48 evaluation questions) cost as much as a full chunk.
@@ -1315,4 +1315,25 @@ Commits: the Ship 2.2 commit in the backend; the dashboard is unchanged. No migr
   1. **The start log:** "ONNX Runtime 1.32.0: intra-op threads 1, inter-op threads 1 (0: its own choice), providers CPUExecutionProvider".
   2. **The three smoke questions:** GOLD, SILVER and BRONZE as before, with "embedding the question" a few ms in each "answered:" line.
   3. **An upload:** a small .txt uploaded and answered from, and was then retired.
-- **Live, after the deploy:** pending.
+- **Live, after the deploy (by Raj, on 30 Nov):**
+  - **The start:**
+    - "ONNX Runtime 1.32.0: intra-op threads 1, inter-op threads 1 (0: its own choice), providers CPUExecutionProvider";
+    - the embedding model ready in 1.9 s (5.4–6.7 s before) and the index in 4.7 s (8.3–10.2 s before), with a peak of 355 MB;
+    - the app's own startup took about 5 s, where it had taken about 11 s.
+  - **The three smoke questions** (milliseconds, from the "answered:" lines):
+
+    | Question | Embedding the question | Searching the index | Governance read | Model | Total |
+    |---|---|---|---|---|---|
+    | GOLD, the first question after the start | 430 | 22 | 8 | 4133 | 4607 |
+    | SILVER | 6 | 1 | 6 | 2755 | 2775 |
+    | BRONZE (answered, not refused) | 5 | 1 | 5 | 3361 | 3382 |
+
+    At Ship 2.1, over five questions: embedding 2403–3178 ms, searching 100–202 ms, the governance read 100–401 ms.
+  - **What it shows:**
+    - **Embedding a question:** 5–6 ms once warm, several hundred times less than before. The first question after a start took 430 ms.
+    - **Searching and the governance read no longer land on 100 ms steps** (now 1–22 ms and 5–8 ms). The embedding no longer uses up each period's 15 ms, so they don't wait for the next period. That confirms the inference in the Ship 2 and Ship 2.1 entries: the governance read's ~100 ms was the quota's wait, not the network.
+    - **An answer is now mostly the model:** 2.8–4.6 s in all, of which the model took 2.8–4.1 s.
+  - **Not in the live report:**
+    - the versions in the build log;
+    - the Audit rows' top distances against Ship 2.1's;
+    - an upload's time per chunk.
