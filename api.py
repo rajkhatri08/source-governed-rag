@@ -22,13 +22,13 @@ from auth import reviewer_for, reviewer_tokens
 from govern import is_expired
 from db import (DuplicateDocument, database_reachable, delete_document, document_exists, insert_document,
                 read_document, read_documents, read_documents_to_index, read_governance_events, read_log_db,
-                reinstate_document, retire_document, set_approved)
+                reinstate_document, retire_document, set_approved, set_doc_type)
 from generate import new_client
 from ingest import chunk_document
 from pipeline import (ModelUnavailable, answer_question, chunk_rows, index_document, index_documents,
                       stored_embeddings)
 from retrieve import EMBEDDER, embed, new_index, onnx_settings, remove_from_index
-from upload import MAX_UPLOAD_BYTES, UploadRejected, prepare_upload
+from upload import DEFAULT_DOC_TYPE, MAX_UPLOAD_BYTES, DocType, UploadRejected, prepare_upload
 
 load_dotenv()
 # Logging is configured once, here, because api.py is what uvicorn loads. INFO, so that the timings and the startup
@@ -247,7 +247,9 @@ def upload(
     file: UploadFile = File(...),
     owner: str = Form(...),
     version: str = Form(...),
-    review_date: str = Form(...)
+    review_date: str = Form(...),
+    # From P2.1. A client that doesn't send it, as the dashboard before P2.1 doesn't, uploads an internal policy.
+    doc_type: str = Form(DEFAULT_DOC_TYPE),
 ):
     """Check everything, embed, then one insert, then index. A failed upload leaves nothing behind.
 
@@ -273,7 +275,7 @@ def upload(
         # upload's own. Render's free tier shows no memory graph, so these lines are the measurement.
         logger.info(f"upload received: {len(data):,} bytes; peak memory so far {peak_memory_mb():.0f} MB")
         result = process_upload(request.app.state, file.filename, data,
-                                owner=owner, version=version, review_date=review_date)
+                                owner=owner, version=version, review_date=review_date, doc_type=doc_type)
     finally:
         UPLOAD_LOCK.release()
     logger.info(f"upload stored {result['filename']}: {result['chunks']} chunks in "
@@ -292,10 +294,11 @@ def already_exists(filename: str) -> HTTPException:
 
 
 def process_upload(state: State, raw_name: str | None, data: bytes, *, owner: str, version: str,
-                   review_date: str) -> dict:
+                   review_date: str, doc_type: str = DEFAULT_DOC_TYPE) -> dict:
     """Prepare, embed, insert, index: the upload itself, run while UPLOAD_LOCK is held. `state` is app.state."""
     try:
-        prepared = prepare_upload(raw_name, data, owner=owner, version=version, review_date=review_date)
+        prepared = prepare_upload(raw_name, data, owner=owner, version=version, review_date=review_date,
+                                  doc_type=doc_type)
     except UploadRejected as e:
         raise HTTPException(status_code=e.status, detail=e.message)
 
@@ -314,7 +317,8 @@ def process_upload(state: State, raw_name: str | None, data: bytes, *, owner: st
 
     try:
         document_id = insert_document(filename=prepared.filename, owner=prepared.owner, version=prepared.version,
-                                      review_date=prepared.review_date, content=prepared.content,
+                                      review_date=prepared.review_date, doc_type=prepared.doc_type,
+                                      content=prepared.content,
                                       content_sha256=prepared.content_sha256,
                                       chunks=chunk_rows(prepared.filename, prepared.chunks, embeddings))
     except DuplicateDocument:
@@ -329,7 +333,8 @@ def process_upload(state: State, raw_name: str | None, data: bytes, *, owner: st
         raise HTTPException(status_code=500, detail=INDEXING_FAILED)
     state.indexed_documents.add(prepared.filename)
 
-    return {"filename": prepared.filename, "chunks": len(prepared.chunks), "approved": False}
+    return {"filename": prepared.filename, "chunks": len(prepared.chunks), "approved": False,
+            "doc_type": prepared.doc_type}
 
 
 # Reads "Authorization: Bearer <token>", and gives /docs its Authorize button. auto_error=False, so that a missing
@@ -376,6 +381,25 @@ def unapprove(filename: str, actor: str = Depends(reviewer)):
         raise HTTPException(status_code=404, detail="document not found")
     logger.info(f"{actor} revoked the approval of {filename!r}")
     return {"filename": filename, "approved": False}
+
+
+class DocTypeChange(BaseModel):
+    doc_type: DocType  # regulation or internal_policy: any other value is refused with 422 before the route runs
+
+
+@app.post("/documents/{filename}/doc-type")
+def change_doc_type(filename: str, change: DocTypeChange, actor: str = Depends(reviewer)):
+    """Set a document's type and record who did it (P2.1); a promotion to regulation also revokes the approval.
+
+    A governance change like approve: from Phase 2, a regulation sets the floor that internal policies are checked
+    against, so a document made one needs approving again (db.set_doc_type). A demotion keeps the approval. The type
+    an upload chose counts only once a reviewer approves the document, and this route corrects it.
+    """
+    state = set_doc_type(filename, change.doc_type, actor=actor)
+    if state is None:
+        raise HTTPException(status_code=404, detail="document not found")
+    logger.info(f"{actor} set the type of {filename!r} to {change.doc_type}; approved: {state['approved']}")
+    return {"filename": filename, "doc_type": state["doc_type"], "approved": state["approved"]}
 
 
 @app.post("/documents/{filename}/retire")

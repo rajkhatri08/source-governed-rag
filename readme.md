@@ -174,18 +174,23 @@ A retired document can be reinstated. It is indexed again from its stored text, 
 
 ## Who may change governance
 
-Approving, revoking, retiring and reinstating a document need a **reviewer token**, sent as `Authorization: Bearer <token>`. Reading needs none, and neither does uploading.
+Approving, revoking, retiring and reinstating a document, and changing its type, need a **reviewer token**, sent as `Authorization: Bearer <token>`. Reading needs none, and neither does uploading.
+
+**A document's type** is either a regulation or an internal policy (from P2.1). It's what the compliance check will compare: a regulation sets the floor, and an internal policy laxer than the floor is a gap. Two policies disagreeing with each other is a different finding.
+- **At upload,** the uploader chooses the type, and an internal policy is the default. The choice only counts once a reviewer approves the document, because only approved regulations set a floor.
+- **Afterwards,** a reviewer can change it, with the change recorded like any other. A promotion to regulation also revokes the approval, because a regulation sets the floor and so needs approving again. A demotion to internal policy keeps it.
+- **The two GDPR seed documents** were made regulations by migration 0006, and stayed approved. That change is recorded in the history too.
 
 - **Tokens.** `REVIEWER_TOKENS` holds `name:token` pairs, comma-separated. Each token comes from `secrets.token_urlsafe(32)`, and each is named after its holder, because the name is what the history records.
   - **Checking a token.** A request's token is compared with every configured one using `secrets.compare_digest`. It takes the same time however much of a token is right, so a token can't be worked out from response times.
   - **Without a valid token**, the answer is 401, before anything is read.
   - **Unset, empty or malformed**, `REVIEWER_TOKENS` means no reviewers: every change is refused, and the site goes on answering questions. Stopping the app instead would fail the deploy and leave the previous code running, which had no login at all.
 - **History.** Every change is recorded in `governance_events`, and `GET /governance-events?filename=…` reads it.
-  - **What it records:** who made the change (the token's name), what it was, when (UTC), and the document's approval, retirement and review date before and after.
+  - **What it records:** who made the change (the token's name), what it was, when (UTC), and the document's approval, retirement, review date and, from P2.1, type, before and after.
   - **One transaction:** the event is written with the change, so neither exists without the other.
   - **Append-only:** Postgres itself refuses to update, delete or truncate the table (triggers from migration 0005), so the history can only grow.
 - **The dashboard's sign-in** checks a pasted token with `GET /reviewer`, which names its reviewer, and keeps it in the browser tab's session storage until the tab closes.
-  - **Buttons:** Approve, Revoke, Retire and Reinstate are offered only while someone is signed in, and a 401 signs them out.
+  - **Buttons:** Approve, Revoke, Retire, Reinstate and the type change are offered only while someone is signed in, and a 401 signs them out.
   - **Not the protection:** hiding a button only avoids offering an action that would fail. The API refuses a change without a valid token, whatever the page shows.
 - **Uploads stay open,** so that anyone can try their own documents.
   - An upload always starts unapproved, so the worst a stranger can do is make related answers BRONZE until a reviewer retires the document.
@@ -288,23 +293,24 @@ The frontend is a separate repository: [compliance-dashboard](https://github.com
 |---|---|---|
 | GET | `/health` | Always HTTP 200: `status` (`ok` or `degraded`), whether the database answers, documents and chunks indexed, and the documents that failed to index at startup, each with a reason |
 | POST | `/query` | Ask a question; returns answer, tier, reason, `refused` (true when there is no answer), warnings, sources, distances and `timings_ms` (retrieval, governance read, generation, audit write, total) |
-| GET | `/documents` | Document inventory in upload order, with computed expiry status |
-| POST | `/upload` | Upload a `.txt` or `.pdf` (at most 10 MB, 300 pages and 300 chunks, or 100 chunks on the live server); stored in Postgres with its vectors, indexed immediately, unapproved by default |
+| GET | `/documents` | Document inventory in upload order, with each document's type and computed expiry status |
+| POST | `/upload` | Upload a `.txt` or `.pdf` (at most 10 MB, 300 pages and 300 chunks, or 100 chunks on the live server), with its owner, version, review date and type (`doc_type`: `regulation` or `internal_policy`, the default); stored in Postgres with its vectors, indexed immediately, unapproved by default |
 | GET | `/reviewer` | The name of the reviewer whose token is sent (reviewer token): the dashboard's sign-in check |
 | POST | `/documents/{filename}/approve` | Approve a document (reviewer token) |
 | POST | `/documents/{filename}/unapprove` | Revoke approval (reviewer token) |
 | POST | `/documents/{filename}/retire` | Retire a document (reviewer token): its chunks leave the index at once; its row, text and vectors are kept |
 | POST | `/documents/{filename}/reinstate` | Reinstate a retired document (reviewer token): indexed again from its stored text, unapproved |
+| POST | `/documents/{filename}/doc-type` | Change a document's type (reviewer token), with a JSON body `{"doc_type": "regulation"}` or `"internal_policy"`. A promotion to regulation revokes the approval, and a demotion keeps it; the reply gives the type and the approval |
 | GET | `/audit` | Full audit log, newest first: each row's answer and the exact chunks it used |
 | GET | `/governance-events` | Governance history, newest first: who changed what, when, and the document's state before and after; `?filename=` for one document |
 
 Errors, each with a plain message in `detail`:
-- `400` on an empty question, or an upload's name, owner, version or review date
-- `401` on approving, revoking, retiring or reinstating, or checking a token at `/reviewer`, without a valid reviewer token
+- `400` on an empty question, or an upload's name, owner, version, review date or type
+- `401` on approving, revoking, retiring, reinstating or changing a type, or checking a token at `/reviewer`, without a valid reviewer token
 - `404` on an unknown document
 - `409` on a duplicate filename, or on reinstating a document that isn't retired or whose text was never stored
 - `413` on an upload over 10 MB, a PDF over 300 pages, or a text over the chunk limit
-- `422` on an upload with no extractable text, a password-protected or unreadable PDF, or a .txt that isn't UTF-8
+- `422` on an upload with no extractable text, a password-protected or unreadable PDF, or a .txt that isn't UTF-8, and on a type change to anything but the two types
 - `429` on an 11th upload from one address within an hour, with `Retry-After`
 - `500` if indexing an upload or a reinstated document fails (nothing is saved or changed), and `{"detail": "internal error"}` for any other unexpected failure on any route, a database that can't be read included; the details go to the server log, never to the client
 - `503` when the model is unavailable (Gemini answers 408, 429, 500, 502, 503 or 504, times out after a minute, or can't be reached), or while another document is being indexed (an upload or a reinstate)

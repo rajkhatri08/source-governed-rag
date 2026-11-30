@@ -12,6 +12,7 @@ import unicodedata
 from collections import Counter
 from dataclasses import dataclass
 from datetime import date
+from typing import Literal, get_args
 
 from dotenv import load_dotenv
 from pypdf import PasswordType, PdfReader
@@ -31,6 +32,11 @@ DEFAULT_MAX_CHUNKS = 300
 MAX_FILENAME_LENGTH = 200  # documents.filename is VARCHAR(200)
 MAX_OWNER_LENGTH = 100  # documents.owner
 MAX_VERSION_LENGTH = 50  # documents.version
+# documents.doc_type (P2.1): the two kinds of document Phase 2 compares. A regulation sets the floor; an internal policy
+# is checked against it. Written once here for the app; migration 0006's check constraint repeats them for Postgres.
+DocType = Literal["regulation", "internal_policy"]
+DOC_TYPES = get_args(DocType)
+DEFAULT_DOC_TYPE = "internal_policy"  # also the column's server default: an internal policy never sets a floor
 EXTENSIONS = (".pdf", ".txt")
 # Besides letters, digits and their combining marks, in any script. ’ ‘ – — are the apostrophes and dashes
 # Word and macOS type. Not allowed, among others: ':' (it separates the parts of a chunk id), '#', '?' and '%'
@@ -71,6 +77,7 @@ class PreparedUpload:
     owner: str
     version: str
     review_date: str
+    doc_type: str  # regulation or internal_policy
     content: str  # the extracted, cleaned text: stored in documents.content, then chunked
     content_sha256: str
     chunks: list[str]
@@ -121,6 +128,14 @@ def check_fields(owner: str, version: str, review_date: str) -> tuple[str, str, 
     except ValueError:
         raise UploadRejected(400, f"review_date {review_date} isn't a real date")
     return owner, version, review_date
+
+
+def check_doc_type(doc_type: str) -> str:
+    """The document's type, trimmed, if it is exactly one of the two."""
+    doc_type = doc_type.strip()
+    if doc_type not in DOC_TYPES:
+        raise UploadRejected(400, "doc_type must be regulation or internal_policy")
+    return doc_type
 
 
 def check_size(data: bytes) -> None:
@@ -233,14 +248,15 @@ def check_chunk_count(chunks: list[str]) -> None:
                                   f"more than the {MAX_CHUNKS:,}-chunk limit: split it into smaller files")
 
 
-def prepare_upload(raw_name: str | None, data: bytes, *, owner: str, version: str,
-                   review_date: str) -> PreparedUpload:
+def prepare_upload(raw_name: str | None, data: bytes, *, owner: str, version: str, review_date: str,
+                   doc_type: str = DEFAULT_DOC_TYPE) -> PreparedUpload:
     """Run every check, cheapest first. Writes nothing; raises UploadRejected at the first failure."""
     filename = check_filename(raw_name)
     owner, version, review_date = check_fields(owner, version, review_date)
+    doc_type = check_doc_type(doc_type)
     check_size(data)
     content = extract_text(filename, data)
     chunks = chunk_document(content)
     check_chunk_count(chunks)
     return PreparedUpload(filename=filename, owner=owner, version=version, review_date=review_date,
-                          content=content, content_sha256=content_hash(content), chunks=chunks)
+                          doc_type=doc_type, content=content, content_sha256=content_hash(content), chunks=chunks)

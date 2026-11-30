@@ -1,8 +1,8 @@
 import os
 import json
 from dotenv import load_dotenv
-from sqlalchemy import (create_engine, Column, ForeignKey, Integer, String, Float, DateTime, Text, Boolean, REAL,
-                        UniqueConstraint, text)
+from sqlalchemy import (create_engine, CheckConstraint, Column, ForeignKey, Integer, String, Float, DateTime, Text,
+                        Boolean, REAL, UniqueConstraint, text)
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import declarative_base, sessionmaker
@@ -39,6 +39,8 @@ class AuditEntry(Base):
 
 class Document(Base):
     __tablename__ = "documents"
+    # From P2.1 (migration 0006): Postgres accepts only the two types
+    __table_args__ = (CheckConstraint("doc_type IN ('regulation', 'internal_policy')", name="ck_documents_doc_type"),)
 
     id = Column(Integer, primary_key=True)
     filename = Column(String(200), unique=True, nullable=False)
@@ -50,6 +52,9 @@ class Document(Base):
     content = Column(Text)  # from P0.3: the extracted, cleaned text that is chunked and indexed
     content_sha256 = Column(String(64))  # from P0.3
     created_at = Column(DateTime(timezone=True))  # from P0.3: when the upload was stored, UTC; null for older rows
+    # From P2.1: regulation or internal_policy. A row inserted without it, as the code before P2.1 inserts, gets
+    # internal_policy from Postgres: an internal policy never sets the floor that others are compared with.
+    doc_type = Column(String(20), nullable=False, server_default="internal_policy")
 
 
 class DocumentChunk(Base):
@@ -84,7 +89,7 @@ class GovernanceEvent(Base):
     id = Column(Integer, primary_key=True)
     created_at = Column(DateTime(timezone=True), nullable=False)  # UTC
     actor = Column(String(100), nullable=False)  # the reviewer's name in REVIEWER_TOKENS, or the script that did it
-    action = Column(String(20), nullable=False)  # approve, unapprove, retire or reinstate
+    action = Column(String(20), nullable=False)  # approve, unapprove, retire, reinstate or (from P2.1) set_doc_type
     filename = Column(String(200), nullable=False, index=True)
     before = Column(Text, nullable=False)  # JSON: governance_of(document) before the change
     after = Column(Text, nullable=False)  # JSON: the same, after it
@@ -166,7 +171,8 @@ def read_documents():
             "version": r.version,
             "approved": r.approved,
             "retired": r.retired,
-            "review_date": r.review_date
+            "review_date": r.review_date,
+            "doc_type": r.doc_type,  # from P2.1
         })
     session.close()
     return result
@@ -189,8 +195,12 @@ def read_governance(filenames: list[str]) -> dict[str, dict]:
 
 
 def governance_of(doc: Document) -> dict:
-    """A document's governance state, as a governance event records it before and after a change."""
-    return {"approved": doc.approved, "retired": doc.retired, "review_date": doc.review_date}
+    """A document's governance state, as a governance event records it before and after a change.
+
+    From P2.1 it includes the document's type; events recorded before then don't have it.
+    """
+    return {"approved": doc.approved, "retired": doc.retired, "review_date": doc.review_date,
+            "doc_type": doc.doc_type}
 
 
 def record_event(session, *, actor: str, action: str, doc: Document, before: dict) -> None:
@@ -219,6 +229,32 @@ def set_approved(filename: str, approved: bool, *, actor: str) -> bool:
         record_event(session, actor=actor, action="approve" if approved else "unapprove", doc=doc, before=before)
         session.commit()
         return True
+    finally:
+        session.close()
+
+
+def set_doc_type(filename: str, doc_type: str, *, actor: str) -> dict | None:
+    """Set a document's type and record who did it, in one transaction. Returns its governance state after the change,
+    or None if there is no such document.
+
+    From P2.1. A promotion to regulation also revokes the approval, in the same transaction: a regulation sets the floor
+    that internal policies are checked against, a power the document didn't have, so it needs a fresh approval, as a
+    reinstated document does. A demotion to internal policy keeps the approval. A change that changes nothing is
+    recorded too, as an approval of an approved document is, and changes nothing else. Locked as set_approved locks.
+    """
+    session = Session()
+    try:
+        doc = session.query(Document).filter(Document.filename == filename).with_for_update().first()
+        if doc is None:
+            return None
+        before = governance_of(doc)
+        if doc_type == "regulation" and doc.doc_type != "regulation":
+            doc.approved = False
+        doc.doc_type = doc_type
+        record_event(session, actor=actor, action="set_doc_type", doc=doc, before=before)
+        after = governance_of(doc)
+        session.commit()
+        return after
     finally:
         session.close()
 
@@ -321,7 +357,7 @@ def document_exists(filename: str) -> bool:
         session.close()
 
 
-def insert_document(*, filename: str, owner: str, version: str, review_date: str,
+def insert_document(*, filename: str, owner: str, version: str, review_date: str, doc_type: str,
                     content: str, content_sha256: str, chunks: list[dict]) -> int:
     """Store a new, unapproved document, its text and its chunks' vectors in one transaction; returns its id.
 
@@ -333,7 +369,8 @@ def insert_document(*, filename: str, owner: str, version: str, review_date: str
     try:
         now = datetime.now(timezone.utc)
         doc = Document(filename=filename, owner=owner, version=version, approved=False, retired=False,
-                       review_date=review_date, content=content, content_sha256=content_sha256, created_at=now)
+                       review_date=review_date, doc_type=doc_type, content=content, content_sha256=content_sha256,
+                       created_at=now)
         session.add(doc)
         session.flush()  # sends the INSERT, so a duplicate fails here and the new id is known
         session.add_all([DocumentChunk(document_id=doc.id, created_at=now, **chunk) for chunk in chunks])

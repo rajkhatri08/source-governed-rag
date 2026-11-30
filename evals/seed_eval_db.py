@@ -22,11 +22,11 @@ DOCUMENTS = Path("documents")
 
 FIXED_DOCUMENTS = [
     {"filename": "gdpr_ch3.txt", "owner": "Legal & Compliance", "version": "2016/679",
-     "approved": True, "review_date": "2027-05-25"},
+     "approved": True, "review_date": "2027-05-25", "doc_type": "regulation"},
     {"filename": "retention_policy_v1.txt", "owner": "Operations", "version": "1.0",
-     "approved": True, "review_date": "2023-01-15"},
+     "approved": True, "review_date": "2023-01-15", "doc_type": "internal_policy"},
     {"filename": "draft_ai_policy.txt", "owner": "Technology Risk", "version": "0.3",
-     "approved": False, "review_date": "2027-12-31"},
+     "approved": False, "review_date": "2027-12-31", "doc_type": "internal_policy"},
 ]
 
 
@@ -50,6 +50,7 @@ def main() -> None:
             row.approved = fixed["approved"]
             row.retired = False
             row.review_date = fixed["review_date"]
+            row.doc_type = fixed["doc_type"]  # from P2.1
             row.content = extract_text(fixed["filename"], (DOCUMENTS / fixed["filename"]).read_bytes())
             row.content_sha256 = content_hash(row.content)
         store_missing_vectors(session)

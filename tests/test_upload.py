@@ -6,9 +6,9 @@ import upload
 from ingest import chunk_document
 from pdf_samples import blank_pdf, encrypted_pdf, numbered_sections, pages_pdf, text_pdf
 from retrieve import content_hash
-from upload import (MAX_CHUNKS, MAX_FILENAME_LENGTH, MAX_PAGES, MAX_UPLOAD_BYTES, UploadRejected, check_fields,
-                    check_filename, check_size, chunk_limit, drop_page_furniture, extract_text, page_furniture,
-                    pdf_pages, prepare_upload)
+from upload import (MAX_CHUNKS, MAX_FILENAME_LENGTH, MAX_PAGES, MAX_UPLOAD_BYTES, UploadRejected, check_doc_type,
+                    check_fields, check_filename, check_size, chunk_limit, drop_page_furniture, extract_text,
+                    page_furniture, pdf_pages, prepare_upload)
 
 FIELDS = {"owner": "Operations", "version": "2.0", "review_date": "2027-01-15"}
 
@@ -91,6 +91,18 @@ def test_bad_fields_are_rejected_with_400(owner, version, review_date, message):
     error = rejected(check_fields, owner, version, review_date)
     assert error.status == 400
     assert message in error.message
+
+
+@pytest.mark.parametrize("value, doc_type", [("regulation", "regulation"), (" internal_policy ", "internal_policy")])
+def test_a_document_type_is_one_of_the_two_trimmed(value, doc_type):
+    assert check_doc_type(value) == doc_type
+
+
+@pytest.mark.parametrize("value", ["law", "", "Regulation", "internal policy"])
+def test_any_other_document_type_is_rejected_with_400(value):
+    error = rejected(check_doc_type, value)
+    assert error.status == 400
+    assert error.message == "doc_type must be regulation or internal_policy"
 
 
 def test_a_file_of_exactly_the_limit_passes_and_one_byte_more_is_413():
@@ -254,6 +266,18 @@ def test_prepare_upload_returns_exactly_what_will_be_stored_and_indexed():
     assert upload.content == "Section 1. Scope\nKeep records for 6 years."
     assert upload.content_sha256 == content_hash(upload.content)
     assert upload.chunks == chunk_document(upload.content)
+    assert upload.doc_type == "internal_policy"  # sent without a type: the default
+
+
+def test_prepare_upload_keeps_the_document_type_it_was_given():
+    upload = prepare_upload("GDPR.txt", b"Art. 33 GDPR\nNotify within 72 hours.", **FIELDS, doc_type="regulation")
+    assert upload.doc_type == "regulation"
+
+
+def test_a_bad_document_type_is_rejected_before_the_file_is_read():
+    # Read, this PDF would be refused with 422: the 400 shows the type was checked first
+    error = rejected(prepare_upload, "locked.pdf", encrypted_pdf("secret"), **FIELDS, doc_type="law")
+    assert (error.status, error.message) == (400, "doc_type must be regulation or internal_policy")
 
 
 def test_a_text_of_exactly_the_chunk_limit_passes_and_one_chunk_more_is_413():

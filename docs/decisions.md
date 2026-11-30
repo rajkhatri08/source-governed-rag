@@ -1337,3 +1337,136 @@ Commits: `3e5d980` in the backend, pushed with `82edacb` (Ship 2.1's live record
     - the versions in the build log;
     - the Audit rows' top distances against Ship 2.1's;
     - an upload's time per chunk.
+
+## 30 Nov 2026 · P2.1: document type, regulation or internal policy, set at upload and changed by a reviewer
+
+Commits: the P2.1 commit in each repository. Migration `0006`.
+
+**Context.** Phase 2 compares what the sources behind an answer require (P2.2 extracts obligations, P2.3 compares them):
+- **The floor:** the strictest in-force regulation.
+- **A gap:** an internal policy laxer than the floor.
+- **A different finding:** two policies that disagree with each other.
+
+None of that works until each document says which kind it is, and nothing recorded it.
+
+**Decision.**
+- **`documents.doc_type`** (migration 0006): `regulation` or `internal_policy`, NOT NULL with `internal_policy` as its server default. A CHECK constraint (`ck_documents_doc_type`) refuses anything else.
+  - **NOT NULL with a default, not nullable:** there's no third state to fail closed on, and `internal_policy` is the safe default, since an internal policy never sets a floor.
+  - **Still additive:** Postgres gives every existing row, and every row the code from before P2.1 inserts, the default, without rewriting the table (from Postgres 11).
+  - **The data step:** `gdpr_ch3.txt` (and `gdpr1.pdf` where present) become regulations. Within the migration's one transaction, the change is first recorded in `governance_events` (actor `migration 0006`, action `set_doc_type`), as a reviewer's change is.
+- **At upload** (`upload.check_doc_type`, a `doc_type` form field): exactly one of the two, once trimmed. Anything else gets 400 before the file is read. Absent, it's `internal_policy`, so a client from before P2.1 keeps working.
+- **A reviewer can change it** (Raj's call, 30 Nov): `POST /documents/{filename}/doc-type`, with `Depends(reviewer)` and a JSON body checked against the two types (422 otherwise).
+  - **One transaction:** `db.set_doc_type` locks the row and records the change with its event, as approve does.
+  - **A promotion to regulation revokes the approval,** in the same transaction (Raj's call, 30 Nov). A regulation sets the floor that internal policies are checked against, a power the document didn't have, so it needs a fresh approval, as a reinstated document does. The event's before and after show both the type and the approval changing.
+  - **A demotion to internal policy keeps the approval,** and so does a change that changes nothing (a regulation set to regulation gains nothing).
+  - **The reply** gives the type and the approval after the change.
+  - **Migration 0006's data step is the exception:** it made `gdpr_ch3.txt` a regulation and left it approved (Raj's call). That records what the GDPR text always was, rather than handing a document new powers.
+- **`governance_of` includes `doc_type`,** so every event's before and after records the type from now on.
+- **The dashboard:**
+  - a Type column;
+  - the upload form's type, internal policy by default;
+  - Set as regulation / Set as internal policy for a signed-in reviewer, after a confirmation. A promotion's confirmation says it needs approving again, and that its answers are BRONZE until then; afterwards, a message says so too;
+  - the history line "set type: internal policy → regulation", followed by ", approved → unapproved" when a promotion revoked the approval;
+  - **a wider Documents page** (from Raj's hand check). The Type column gave a reviewer's table eight columns, in a page that stopped at 896 px, so the columns ran into each other.
+    - **Spacing:** every cell has right padding. Headings, types, dates and statuses stay on one line.
+    - **Actions:** they sit in one row that wraps, with even gaps. The first button has a minimum width, so the ones after it start at the same place on every row.
+    - **A narrow window:** the table scrolls sideways in its own box.
+  - **one frame for every page** (Raj's call, after the Documents fix). Each page had set its own width (Query 768 px, Audit 896 px, Documents wider), so the nav moved when switching pages.
+    - **The frame:** `app/layout.js` now holds every page's `<main>`, `mx-auto w-full max-w-7xl p-8`. It grows with the window up to 1280 px and is centred on a wider window (Raj's call). Each page returns a fragment.
+    - **Why `w-full`:** the body is a flex column, and auto margins stop a flex item stretching. With `mx-auto` alone, each page's frame would shrink to its own content, and the nav would move again.
+    - **A reading width for answers:** the Query page's content and each answer on the Audit page sit in `max-w-prose`. That's 65ch, 65 widths of the font's "0", or about 75 characters a line. The question box lines up with the answer.
+- **Not read when answering yet:** retrieval and the tiers are unchanged. P2.4 reads the type with each question's governance, when P2.3's comparison needs it, so **no eval run.**
+
+**Alternatives considered.**
+- **Upload and migration only, as the task was written.** A wrong type could then never be fixed in the app: uploading the same name again gets 409, and retiring keeps the row. P1.2 and P1.3 had both noted that a type change would be a governance change.
+- **A nullable column.** It would need a rule for NULL. With a server default there's none, and the code from before P2.1 still works.
+- **Uploads always internal policies, with only a reviewer making a regulation.** An uploader's type counts only once a reviewer approves the document anyway, and the reviewer sees it and can change it.
+- **Keeping the approval on every type change,** this plan's first version. A promotion would then hand an approved internal policy the power to set the floor, with no fresh look at it as a regulation.
+- **Resetting the approval on every type change,** demotions included. A demotion takes a power away, so there is nothing new to approve.
+- **No event for the migration's change.** The history would then show a regulation that nobody made one.
+
+**Consequences and limitations.**
+- **Promoting an approved internal policy makes its answers BRONZE** until it's approved again. The reviewer is told before confirming.
+- **Anyone uploading can label a document a regulation.** It counts only once a reviewer approves it, because P2.3's floor uses in-force regulations only.
+- **Events from before P2.1 have no type** in their before and after. The dashboard reads them as before.
+- **The two type names are written twice:** once for the app (`upload.DocType`), and once in the migration, which can't import app code. Tests check both sides: the app refuses another type, and so does Postgres.
+- **Ship 3's order:**
+  - Neon must reach 0006 before the backend deploys. The new code selects `doc_type`, so without the column `/documents` and every upload would return 500.
+  - On Neon, the migration makes `gdpr_ch3.txt` a regulation and records that.
+  - Every other document there becomes an internal policy, which a reviewer can change afterwards.
+
+**How it was verified.**
+- **The migration's SQL,** printed by `alembic upgrade 0005:0006 --sql` without connecting to any database. It's what Raj will run on Neon at Ship 3:
+  ```sql
+  BEGIN;
+  ALTER TABLE documents ADD COLUMN doc_type VARCHAR(20) DEFAULT 'internal_policy' NOT NULL;
+  ALTER TABLE documents ADD CONSTRAINT ck_documents_doc_type CHECK (doc_type IN ('regulation', 'internal_policy'));
+  INSERT INTO governance_events (created_at, actor, action, filename, before, after)
+          SELECT now(), 'migration 0006', 'set_doc_type', filename,
+                 json_build_object('approved', approved, 'retired', retired, 'review_date', review_date,
+                                   'doc_type', 'internal_policy')::text,
+                 json_build_object('approved', approved, 'retired', retired, 'review_date', review_date,
+                                   'doc_type', 'regulation')::text
+          FROM documents
+          WHERE filename IN ('gdpr_ch3.txt', 'gdpr1.pdf') AND doc_type = 'internal_policy';
+  UPDATE documents SET doc_type = 'regulation' WHERE filename IN ('gdpr_ch3.txt', 'gdpr1.pdf');
+  UPDATE alembic_version SET version_num='0006' WHERE alembic_version.version_num = '0005';
+  COMMIT;
+  ```
+- **The local databases:** `compliance`, `compliance_eval` and `compliance_test` are at 0006, and `alembic check` is clean on each. Read afterwards, read-only:
+  - in the first two, `gdpr_ch3.txt` is a regulation, with one event by `migration 0006` whose before and after differ only in the type;
+  - every other document is an internal policy;
+  - the test database stayed empty, as its fixture requires.
+- **pytest:** 374 passed against `compliance_test`, against 350 before. The 24 new tests:
+  - **`test_upload.py`:**
+    - the two types, trimmed;
+    - "law", "", "Regulation" and "internal policy" refused with 400;
+    - `prepare_upload`'s default and kept type;
+    - a bad type refused before an unreadable PDF is read.
+  - **`test_api.py`:**
+    - **Refusals:** a bad type among the rejected uploads.
+    - **The 401s:** the type change's four (no token, a wrong one, another scheme, an empty one), plus one with no tokens configured. They come before its body is read, which FastAPI was checked to do.
+    - **404:** for an unknown document.
+    - **On the real database:**
+      - an upload's type, defaulting to internal policy;
+      - a promotion revoking the approval in the same change, with the event showing both;
+      - a demotion keeping it;
+      - 422 for another type, changing nothing.
+  - **`test_db.py`:**
+    - a raw INSERT without the column gets `internal_policy`;
+    - Postgres refuses "law" (`ck_documents_doc_type`, inside a savepoint);
+    - a promotion revokes the approval, and its event shows the type and the approval before and after;
+    - a demotion keeps the approval;
+    - a change that changes nothing is recorded, and keeps the approval;
+    - the change and its event are one transaction: a failed promotion leaves the type and the approval as they were.
+- **`npm test`:** 48 passed, against 44 before.
+  - **`docTypeLabel`.**
+  - **History lines:**
+    - a type change that keeps the approval reads as the type before and after (the migration's, and a demotion);
+    - a promotion adds the approval it revoked ("…, approved → unapproved");
+    - an approval that carries the type still reads as an approval.
+  - **The time limit:** the type change gets 60 s.
+- **Deliberate breaks, each caught:**
+  - **`set_doc_type` without its event:** 3 tests fail.
+  - **The route without `Depends(reviewer)`:** 6 fail.
+  - **The upload ignoring its type:** 2 fail.
+  - **`eventSummary` ignoring a type change:** 1 fails.
+  - **A promotion keeping the approval:** 2 fail, the promotion tests in `test_db.py` and `test_api.py`.
+- **`npm run lint`:** exit 0. **`npm run build`:** compiled, and all four pages pre-rendered.
+- **The Documents page's layout,** measured at 1200 px in a headless Chrome against the local API, before and after the fix.
+  - **The script:** in the scratchpad, not committed. It signs in by putting a made-up name and token in the tab's `sessionStorage`, and clicks nothing.
+  - **Signed in:** the narrowest gap between two columns' text went from 0 px to 29 px. Rows with a wrapped cell went from 9 of 10 to none, and every row's actions now fit on one line.
+  - **Signed out:** the narrowest gap went from 17 px to 57 px.
+  - **Narrower windows:** at 1024 px, the four rows with three actions wrap the third onto a second line, flush under the first. At 800 px, the table scrolls sideways.
+- **The shared frame,** measured the same way on all three pages at 1200 px, signed in and out.
+  - **The nav:** its right end was at 736 px on Query, 864 px on Audit and 1168 px on Documents. It's now at 1168 px on all three, and every heading starts at the same point.
+  - **Centred:** at 1600 px the frame is 1280 px wide with 160 px on each side. The nav runs from 192 to 1408 px on all three pages. At 1200 px, nothing changed.
+  - **Query:** to draw an answer without the API, the browser answers the page's `POST /query` itself with a canned reply (DevTools' Fetch interception, preflight included). So there was no model call and no audit row, which the local audit log confirms. The canned answer's lines went from a median of 97 characters to 79.
+  - **Audit:** all 16 answers recorded in the local database, read only. At `max-w-prose` their lines run a median of 73 characters. The first three ran 129 before.
+  - **Choosing the width:** over those 16 answers, 60ch gave a median of 67, 62ch 69 and 68ch 78, so 65ch (73) is closest to 75. The canned answer alone pointed to 60ch (74), but real answers break earlier, because of their article references and filenames.
+- **By hand (Raj), locally, 30 Nov:** all seven checks passed.
+  - **The seed:** the table showed `gdpr_ch3.txt` as an approved regulation, and its history showed the migration's change.
+  - **An upload:** a .txt uploaded as a regulation was listed unapproved.
+  - **Signed in:** demoting it kept the approval, promoting it revoked the approval, and History showed each.
+  - **Signed out:** no type buttons, and a POST without a token got 401. The test file was retired afterwards.
+  - **The layout:** Raj looked at all three pages, signed in and out, and approved them before the centring, which was checked by measurement only.

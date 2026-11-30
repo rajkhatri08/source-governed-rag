@@ -76,6 +76,7 @@ def must_not_be_called(*args, **kwargs):
     (".env", b"KEY=value", {}, 400),
     ("a.exe", b"MZ", {}, 400),
     ("policy.txt", b"text", {"review_date": "next year"}, 400),
+    ("policy.txt", b"text", {"doc_type": "law"}, 400),
     ("big.txt", b"a" * (MAX_UPLOAD_BYTES + 1), {}, 413),
     ("long.pdf", blank_pdf(MAX_PAGES + 1), {}, 413),
     ("long.txt", numbered_sections(MAX_CHUNKS + 1), {}, 413),
@@ -110,7 +111,8 @@ def test_an_accepted_upload_is_stored_with_its_text_and_vectors_then_indexed(cli
     text = "Section 1. Scope\nKeep records for 6 years."
     response = upload(client, "Retention Policy v2.txt", text.encode())
     assert response.status_code == 200
-    assert response.json() == {"filename": "Retention Policy v2.txt", "chunks": 1, "approved": False}
+    assert response.json() == {"filename": "Retention Policy v2.txt", "chunks": 1, "approved": False,
+                               "doc_type": "internal_policy"}
     assert stored[0]["content"] == text
     assert stored[0]["chunks"] == [{"chunk_id": make_chunk_id("Retention Policy v2.txt", 0, text), "chunk_index": 0,
                                     "content_hash": content_hash(text), "chunk_text": text, "embedding": VECTOR,
@@ -187,7 +189,7 @@ def test_a_reinstate_while_another_document_is_being_indexed_is_503_before_anyth
     assert response.json() == {"detail": BUSY}
 
 
-GOVERNANCE_CHANGES = ["approve", "unapprove", "retire", "reinstate"]
+GOVERNANCE_CHANGES = ["approve", "unapprove", "retire", "reinstate", "doc-type"]
 # Each way a request can come without a valid reviewer token
 WITHOUT_A_VALID_TOKEN = [
     {}, {"Authorization": "Bearer a-wrong-token"}, {"Authorization": f"Basic {RAJ_TOKEN}"}, {"Authorization": "Bearer"},
@@ -199,8 +201,9 @@ WITHOUT_A_VALID_TOKEN_IDS = ["no token", "a wrong token", "another scheme", "an 
 @pytest.mark.parametrize("headers", WITHOUT_A_VALID_TOKEN, ids=WITHOUT_A_VALID_TOKEN_IDS)
 def test_a_governance_change_without_a_valid_reviewer_token_is_401_before_anything_is_read(client, monkeypatch,
                                                                                            action, headers):
-    for name in ("set_approved", "retire_document", "read_document", "remove_from_index"):
+    for name in ("set_approved", "retire_document", "read_document", "remove_from_index", "set_doc_type"):
         monkeypatch.setattr(api, name, must_not_be_called)
+    # Sent without a body: the token is checked first, so even the type change, which needs one, gets 401
     response = client.post(f"/documents/policy.txt/{action}", headers=headers)
     assert response.status_code == 401
     assert response.json() == {"detail": "a reviewer token is required"}
@@ -210,7 +213,10 @@ def test_a_governance_change_without_a_valid_reviewer_token_is_401_before_anythi
 def test_with_reviewer_tokens_unset_or_malformed_every_governance_change_is_401(client, monkeypatch, app_state):
     app_state.reviewers = {}  # what startup keeps when REVIEWER_TOKENS is unset, or malformed
     monkeypatch.setattr(api, "set_approved", must_not_be_called)
+    monkeypatch.setattr(api, "set_doc_type", must_not_be_called)
     assert client.post("/documents/policy.txt/approve", headers=AS_RAJ).status_code == 401
+    assert client.post("/documents/policy.txt/doc-type", json={"doc_type": "regulation"},
+                       headers=AS_RAJ).status_code == 401
 
 
 def test_a_refused_change_is_logged_without_the_token_that_was_sent(client, caplog):
@@ -474,7 +480,8 @@ POLICY_TEXT = "Section 2. Breaches\nReport within 72 hours."
 def store_policy(approved: bool) -> None:
     """policy.txt's row in the test database, as an upload stores it (without chunks), then approved or not."""
     insert_document(filename="policy.txt", owner="Operations", version="1.0", review_date=FAR_AHEAD,
-                    content=POLICY_TEXT, content_sha256=content_hash(POLICY_TEXT), chunks=[])
+                    doc_type="internal_policy", content=POLICY_TEXT, content_sha256=content_hash(POLICY_TEXT),
+                    chunks=[])
     if approved:
         set_approved("policy.txt", True, actor="raj")
 
@@ -525,6 +532,48 @@ def test_approve_and_unapprove_change_the_listed_state(stored_client):
     assert listed(stored_client)[name]["approved"] is False
 
 
+def test_an_upload_is_an_internal_policy_unless_it_says_it_is_a_regulation(stored_client):
+    assert upload(stored_client, "policy.txt", b"Section 1. Scope").status_code == 200  # no type, as before P2.1
+    response = upload(stored_client, "GDPR.txt", b"Art. 33 GDPR\nNotify within 72 hours.", doc_type="regulation")
+    assert response.json()["doc_type"] == "regulation"
+    documents = listed(stored_client)
+    assert (documents["policy.txt"]["doc_type"], documents["GDPR.txt"]["doc_type"]) == ("internal_policy", "regulation")
+
+
+def test_promoting_a_document_to_regulation_revokes_its_approval_in_the_same_change(stored_client):
+    store_policy(approved=True)
+    changed = stored_client.post("/documents/policy.txt/doc-type", json={"doc_type": "regulation"}, headers=AS_RAJ)
+    assert changed.json() == {"filename": "policy.txt", "doc_type": "regulation", "approved": False}
+    document = listed(stored_client)["policy.txt"]
+    assert (document["doc_type"], document["approved"]) == ("regulation", False)
+    [change, approval] = stored_client.get("/governance-events", params={"filename": "policy.txt"}).json()["events"]
+    assert (change["action"], change["actor"], approval["action"]) == ("set_doc_type", "raj", "approve")
+    assert (change["before"], change["after"]) == (
+        {"approved": True, "retired": False, "review_date": FAR_AHEAD, "doc_type": "internal_policy"},
+        {"approved": False, "retired": False, "review_date": FAR_AHEAD, "doc_type": "regulation"})
+
+
+def test_demoting_a_regulation_to_internal_policy_keeps_its_approval(stored_client):
+    store_policy(approved=False)
+    assert stored_client.post("/documents/policy.txt/doc-type", json={"doc_type": "regulation"},
+                              headers=AS_RAJ).status_code == 200
+    assert stored_client.post("/documents/policy.txt/approve", headers=AS_RAJ).status_code == 200
+    changed = stored_client.post("/documents/policy.txt/doc-type", json={"doc_type": "internal_policy"},
+                                 headers=AS_RAJ)
+    assert changed.json() == {"filename": "policy.txt", "doc_type": "internal_policy", "approved": True}
+    demotion = stored_client.get("/governance-events", params={"filename": "policy.txt"}).json()["events"][0]
+    assert (demotion["before"]["doc_type"], demotion["after"]["doc_type"]) == ("regulation", "internal_policy")
+    assert (demotion["before"]["approved"], demotion["after"]["approved"]) == (True, True)
+
+
+def test_a_type_that_isnt_one_of_the_two_is_422_and_changes_nothing(stored_client):
+    store_policy(approved=False)
+    response = stored_client.post("/documents/policy.txt/doc-type", json={"doc_type": "law"}, headers=AS_RAJ)
+    assert response.status_code == 422
+    assert listed(stored_client)["policy.txt"]["doc_type"] == "internal_policy"
+    assert stored_client.get("/governance-events").json()["count"] == 0
+
+
 def indexed_sources(client: TestClient) -> list[str]:
     """The document of each chunk in the live index, as /health counts them."""
     return [meta["source"] for meta in client.app.state.collection.get()["metadatas"]]
@@ -549,9 +598,11 @@ def test_retiring_a_document_that_failed_to_index_at_startup_clears_it_from_heal
     assert stored_client.get("/health").json()["status"] == "ok"
 
 
-@pytest.mark.parametrize("action", ["approve", "unapprove", "retire", "reinstate"])
+@pytest.mark.parametrize("action", GOVERNANCE_CHANGES)
 def test_a_governance_change_to_an_unknown_document_is_404(stored_client, action):
-    response = stored_client.post(f"/documents/nothing.txt/{action}", headers=AS_RAJ)
+    # The type change needs its body to get as far as looking the document up; the other changes ignore it
+    response = stored_client.post(f"/documents/nothing.txt/{action}", json={"doc_type": "regulation"},
+                                  headers=AS_RAJ)
     assert response.status_code == 404
     assert response.json() == {"detail": "document not found"}
 
@@ -566,8 +617,9 @@ def test_each_change_is_recorded_under_the_reviewer_whose_token_made_it(stored_c
     assert history["count"] == 2
     assert [(e["action"], e["actor"]) for e in history["events"]] == [("retire", "reviewer2"), ("approve", "raj")]
     retired = history["events"][0]
-    assert (retired["before"], retired["after"]) == ({"approved": True, "retired": False, "review_date": FAR_AHEAD},
-                                                     {"approved": True, "retired": True, "review_date": FAR_AHEAD})
+    assert (retired["before"], retired["after"]) == (
+        {"approved": True, "retired": False, "review_date": FAR_AHEAD, "doc_type": "internal_policy"},
+        {"approved": True, "retired": True, "review_date": FAR_AHEAD, "doc_type": "internal_policy"})
     everything = stored_client.get("/governance-events").json()["events"]  # every document's, newest first
     assert [(e["filename"], e["action"]) for e in everything] == [
         ("policy.txt", "retire"), ("other.txt", "approve"), ("policy.txt", "approve")]

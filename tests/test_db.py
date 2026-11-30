@@ -56,7 +56,7 @@ def store(filename: str = "policy.txt") -> int:
     """Insert one document with its two chunks and their vectors, as an upload does; returns its id."""
     content = "\n".join(TEXTS)
     return db.insert_document(filename=filename, owner="Operations", version="1.0", review_date="2027-01-15",
-                              content=content, content_sha256=content_hash(content),
+                              doc_type="internal_policy", content=content, content_sha256=content_hash(content),
                               chunks=chunk_rows(filename, TEXTS, VECTORS))
 
 
@@ -93,7 +93,8 @@ def test_a_chunk_that_cant_be_stored_leaves_no_document_behind(database):
     rows[1]["chunk_id"] = rows[0]["chunk_id"]  # two chunks with one id: refused by document_chunks' unique key
     with pytest.raises(IntegrityError):  # a plain IntegrityError: the duplicate isn't in documents
         db.insert_document(filename="policy.txt", owner="Operations", version="1.0", review_date="2027-01-15",
-                           content="\n".join(TEXTS), content_sha256=content_hash("\n".join(TEXTS)), chunks=rows)
+                           doc_type="internal_policy", content="\n".join(TEXTS),
+                           content_sha256=content_hash("\n".join(TEXTS)), chunks=rows)
     assert not db.document_exists("policy.txt")  # one transaction: the document's row went with its chunks
 
 
@@ -169,12 +170,67 @@ def test_reinstating_stores_only_the_vectors_not_already_stored(database):
 def test_a_governance_change_to_an_unknown_document_reports_that_it_found_nothing_and_records_nothing(database):
     assert not db.set_approved("nothing.txt", True, actor="raj")
     assert not db.retire_document("nothing.txt", actor="raj")
+    assert db.set_doc_type("nothing.txt", "regulation", actor="raj") is None  # a dict of the state when it finds one
     assert db.read_governance_events() == []
 
 
-def state(approved: bool, retired: bool) -> dict:
+def test_a_row_inserted_without_a_type_as_the_code_before_p21_inserts_is_an_internal_policy(database):
+    database.execute(text("INSERT INTO documents (filename) VALUES ('old.txt')"))  # no doc_type, as before P2.1
+    assert [(d["filename"], d["doc_type"]) for d in db.read_documents()] == [("old.txt", "internal_policy")]
+
+
+def test_postgres_refuses_a_type_that_isnt_one_of_the_two(database):
+    store()
+    with pytest.raises(IntegrityError, match="ck_documents_doc_type"):
+        with database.begin_nested():  # a savepoint: the refused statement is undone back to here
+            database.execute(text("UPDATE documents SET doc_type = 'law' WHERE filename = 'policy.txt'"))
+    assert db.read_documents()[0]["doc_type"] == "internal_policy"
+
+
+def test_promoting_a_document_to_regulation_revokes_its_approval_and_the_event_shows_both(database):
+    store()
+    db.set_approved("policy.txt", True, actor="raj")
+    # A regulation sets the floor that internal policies are checked against: a new power, so a fresh approval
+    assert db.set_doc_type("policy.txt", "regulation", actor="raj") == state(False, False, "regulation")
+    promotion = db.read_governance_events("policy.txt")[0]
+    assert (promotion["action"], promotion["actor"]) == ("set_doc_type", "raj")
+    assert (promotion["before"], promotion["after"]) == (state(True, False), state(False, False, "regulation"))
+
+
+def test_demoting_a_regulation_to_internal_policy_keeps_its_approval(database):
+    store()
+    db.set_doc_type("policy.txt", "regulation", actor="raj")
+    db.set_approved("policy.txt", True, actor="raj")  # approved again, as a regulation
+    assert db.set_doc_type("policy.txt", "internal_policy", actor="raj") == state(True, False)
+    demotion = db.read_governance_events("policy.txt")[0]
+    assert (demotion["before"], demotion["after"]) == (state(True, False, "regulation"), state(True, False))
+
+
+def test_a_type_change_that_changes_nothing_is_recorded_and_keeps_the_approval(database):
+    store()
+    db.set_doc_type("policy.txt", "regulation", actor="raj")
+    db.set_approved("policy.txt", True, actor="raj")
+    # Already a regulation: it gains nothing, so its approval stays; someone did it all the same, so it is recorded
+    assert db.set_doc_type("policy.txt", "regulation", actor="reviewer2") == state(True, False, "regulation")
+    same = db.read_governance_events("policy.txt")[0]
+    assert (same["actor"], same["before"], same["after"]) == (
+        "reviewer2", state(True, False, "regulation"), state(True, False, "regulation"))
+
+
+def test_a_type_change_and_its_event_are_one_transaction(database):
+    store()
+    db.set_approved("policy.txt", True, actor="raj")
+    with pytest.raises(IntegrityError):  # an event without an actor can't be stored (NOT NULL)...
+        db.set_doc_type("policy.txt", "regulation", actor=None)
+    # ...so neither the promotion nor the approval it would have revoked was changed
+    [document] = db.read_documents()
+    assert (document["doc_type"], document["approved"]) == ("internal_policy", True)
+    assert [e["action"] for e in db.read_governance_events()] == ["approve"]
+
+
+def state(approved: bool, retired: bool, doc_type: str = "internal_policy") -> dict:
     """A governance event's before or after for the document store() writes."""
-    return {"approved": approved, "retired": retired, "review_date": "2027-01-15"}
+    return {"approved": approved, "retired": retired, "review_date": "2027-01-15", "doc_type": doc_type}
 
 
 def test_each_change_is_recorded_with_who_made_it_and_the_state_before_and_after(database):
