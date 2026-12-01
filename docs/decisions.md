@@ -1470,3 +1470,121 @@ None of that works until each document says which kind it is, and nothing record
   - **Signed in:** demoting it kept the approval, promoting it revoked the approval, and History showed each.
   - **Signed out:** no type buttons, and a POST without a token got 401. The test file was retired afterwards.
   - **The layout:** Raj looked at all three pages, signed in and out, and approved them before the centring, which was checked by measurement only.
+
+## 1 Dec 2026 · P2.2: obligations extracted at upload, verified in code, measured against frozen labels
+
+Commits: the P2.2 commit in each repository. Migration `0007`.
+
+**Context.** Phase 2 shows, when the sources behind an answer disagree about a deadline, which in-force regulation sets the floor and which internal policy falls short of it. P2.3 compares, P2.4 shows the result. Both need each document's time limits as data: which obligation, which number and unit, said where. An obligation belongs to the text, not to the question, so it is read once, when the document arrives, and stored. Answering then needs no extra model call, gives the same result every time, and a reviewer can read the claims before approving.
+
+**Decision.**
+- **One model call per document, after indexing** (`pipeline.extract_and_store`, from `api.process_upload`, still under `UPLOAD_LOCK`).
+  - **Chunks tagged by number** (`<chunk number="N">`), not by id: the model never writes an id or a hash. Code fills them in from the chunk the number names (`pipeline.obligation_rows`).
+  - **Structured output:** a JSON list in `extract.ExtractedClaim`'s schema, strict, with the six topics as an enum. `quote` comes before `value`, so the model copies the text before it gives the number.
+  - **Only obligations that say when** (Raj's call, 1 Dec): a time limit, a period, or a timing phrase such as "without undue delay". Phase 2 compares deadlines; obligations with no timing would lengthen replies and can't be compared.
+  - **The model's default temperature and thinking** (Raj's call), not the task's temperature 0. Google's Gemini 3 guide recommends keeping the default 1.0 and warns that lower values can cause looping, which in a JSON reply would hit the output limit. Determinism matters less here: each document is extracted once, stored, and every claim is checked.
+  - **Its own 120 s timeout** (`EXTRACTION_TIMEOUT_MS`), passed in the call's config, for a whole document; answers keep 60 s.
+- **The reply is parsed by code, claim by claim** (`extract.claims_from_reply`, `verify_claims`). A probe through the SDK showed that `response.parsed` returns `None` for the whole reply when one item doesn't fit the schema. A finish reason other than STOP, or anything but a JSON list, fails the extraction (`ExtractionFailed`).
+- **Six rules, in order; the first a claim fails is its reason.** Code never edits a claim.
+  1. well-formed (strict types; a value from 1 to 100,000; one of the six topics);
+  2. its chunk exists;
+  3. its quote is in that chunk, whitespace collapsed and case folded;
+  4. its number is in the quote, as standalone digits or an English word up to 99;
+  5. the unit goes with that number (Raj's call: checked as a pair, not as two separate checks). It comes right after the number or one word later, and that word isn't "working" or "business";
+  6. its recipient, if any, is in the quote (Raj's call; revisit if it rejects right claims).
+- **Hours** in code: a day 24, a week 168, a month 720, a year 8,760. Any other unit is kept with `hours` null, never compared.
+- **Migration 0007, additive.** A table, `obligations`, and two nullable columns on `documents`: `extraction_status` (null, `done` or `failed`, with a CHECK) and `extractor_version`.
+  - **`document_id`, not the task's `filename`** (Raj's call). It's a foreign key with `ON DELETE CASCADE`, as `document_chunks` has, so the clean-up after a failed upload takes the claims too.
+  - **The version column on `documents`:** without it, a document with no obligations would look unextracted, and every backfill would call the model again.
+- **One transaction for the claims and the status** (`db.save_obligations`), with the document's row locked. A second extraction of the same version stores nothing, and `mark_extraction_failed` never overwrites `done`. So an upload racing `extract_all.py` can't store a document's claims twice.
+- **A failed extraction never fails the upload.** It's logged (a rejected claim's reason, never its quote) and marked `failed`; the upload returns 200 with `extraction_status`.
+- **`extract_all.py`,** the backfill. It extracts every active document with text not done by the current `EXTRACTOR_VERSION`, one transaction per document. A busy model is retried after 15, 30, 60 and 120 s, where an upload tries once because a visitor is waiting. `--dry-run` calls nothing.
+- **`GET /documents/{filename}/obligations`:** the current version's claims, public like `/documents`.
+- **`pipeline.call_model(call, *args)`:** the extraction's outages become `ModelUnavailable` too; the answer's call site is unchanged.
+- **Measured against labels frozen first.**
+  - **The labels:** `evals/obligation_labels.py` holds 15, every time limit in the five seed documents (14 required, 1 allowed). Raj checked each anchor against the chunker's output, and a script confirmed it. Their sha256 went into `docs/eval/extraction.md` before the first model call (Raj's call, as P0.1 did).
+  - **The runner:** `evals/run_extraction.py` runs the extraction through the app's own functions, with no database, 3 runs (Raj's call), replies cached.
+  - **`git_state`** moved from `run_eval.py` to `evals/scoring.py`, so both runners record their commit.
+- **The dashboard's upload notice** (Raj's addition): the whole document goes to Gemini once, at upload, and the relevant passages with each question.
+- **`CLAUDE.md` no longer says to point the dashboard's `.env.local` at Render** (Raj's correction): it stays on `http://127.0.0.1:8000`.
+
+**Alternatives considered.**
+- **Temperature 0,** as the task said. It's against Google's guidance for this model family. Three runs at the default gave identical claims on the seed documents.
+- **Every obligation in the five topics,** with or without timing. That means longer replies, a slower upload, and claims Phase 2 can't compare.
+- **The number and the unit as two separate checks,** as the task said. A quote saying "30 days … 72 hours" would then pass a claim of 30 hours.
+- **The SDK's `response.parsed`:** one invalid claim would lose the whole reply.
+- **Skipping chunks already extracted, judged from `obligations` alone,** as the task said. A chunk with no claims leaves no row there, so every run would call the model again.
+- **Extraction in the background after the response.** The upload would return sooner, but it needs a pending state, polling, and a way to finish a job the server died during. Here the request waits.
+- **Re-pinning a quote found in another chunk.** Code doesn't guess: the claim is rejected.
+
+**Consequences and limitations.**
+- **Uploads take longer, by however long the model thinks.** Thinking tokens outweighed reply tokens 1.5 to 9 times, and calls took 3–24 s.
+  - **The 7-chunk EDPS factsheet:** its extraction took 24.4 s locally, as long as its whole upload on Render at Ship 2 (23.4 s), so that upload roughly doubles there *(inference: the call waits on Google, not on Render's CPU)*.
+  - **The plan's estimate** of +25–40% was wrong.
+  - **The 71-chunk BERT paper:** 3.1 s.
+- **Whole documents are sent to Gemini,** once each. Phase 4's planned README line "only the retrieved chunks are sent to Gemini" is no longer true; the README and the dashboard say what is sent.
+- **The topic list is fixed and GDPR-shaped.**
+- **"A week", "a month" and "an hour" have no number,** so such a claim is rejected. In Apple's privacy policy this rejected "at least a week in advance", claimed as 1 week. Number words stop at 99, and English is the only language read.
+- **Working and business days are never compared,** and a month counts 30 days.
+- **Not verified:** a claim's topic and its summary. A real quote filed under the wrong topic would pass; topic accuracy was 13 of 13 here.
+- **Each document's claims come from one call,** at its upload.
+- **P2.3 and P2.4:**
+  - **The miss:** recall was 13 of 14 in every run. Art. 12(3)'s permission to extend the one-month deadline by two months was never extracted, so the corpus won't show P2.3's "strictest claim" case. The floor is unaffected, because the one month is found, and P2.3's own unit tests cover the case.
+  - **What to load:** P2.4 loads claims by `chunk_id`, from the current extractor version.
+  - **The eval database** has no claims yet. Seed them from the committed results rather than a live call, so its conflict scores don't change with each seeding.
+- **Ship 3's order:**
+  1. on Neon, `alembic upgrade head` (0006 and 0007 in one transaction);
+  2. `alembic check`;
+  3. `extract_all.py --dry-run`, then the real run, by Raj, with Neon's `DATABASE_URL`;
+  4. the backend, then the dashboard.
+
+  Without 0007 (or 0006), the new code can't start at all. Startup's read of the documents selects every column, the new ones included; Postgres refuses a column that isn't there, and that error isn't one startup retries. Checked by compiling the query, without a database. P2.1's entry said that, without 0006, `/documents` and uploads would return 500: startup would fail first.
+
+**How it was verified.**
+- **The migration's SQL,** printed by `alembic upgrade 0006:0007 --sql` without connecting to any database. It's what Raj will run on Neon at Ship 3, after 0006:
+  ```sql
+  BEGIN;
+  CREATE TABLE obligations (
+      id SERIAL NOT NULL,
+      document_id INTEGER NOT NULL,
+      chunk_id VARCHAR(255) NOT NULL,
+      chunk_hash VARCHAR(64) NOT NULL,
+      topic VARCHAR(30) NOT NULL,
+      obligation TEXT NOT NULL,
+      recipient TEXT,
+      value INTEGER,
+      unit TEXT,
+      hours INTEGER,
+      quote TEXT NOT NULL,
+      extractor_version VARCHAR(50) NOT NULL,
+      created_at TIMESTAMP WITH TIME ZONE NOT NULL,
+      PRIMARY KEY (id),
+      FOREIGN KEY(document_id) REFERENCES documents (id) ON DELETE CASCADE
+  );
+  CREATE INDEX ix_obligations_document_id ON obligations (document_id);
+  CREATE INDEX ix_obligations_chunk_id ON obligations (chunk_id);
+  ALTER TABLE documents ADD COLUMN extraction_status VARCHAR(10);
+  ALTER TABLE documents ADD COLUMN extractor_version VARCHAR(50);
+  ALTER TABLE documents ADD CONSTRAINT ck_documents_extraction_status CHECK (extraction_status IN ('done', 'failed'));
+  UPDATE alembic_version SET version_num='0007' WHERE alembic_version.version_num = '0006';
+  COMMIT;
+  ```
+- **The local databases:** `compliance`, `compliance_eval` and `compliance_test` are at 0007, and `alembic check` is clean on each.
+- **pytest:** 454 passed against `compliance_test`, against 374 before. The 80 new tests:
+  - every rule, kept and rejected;
+  - hours per unit;
+  - Art. 33's real quote with its glued sentence number;
+  - replies that stop early or aren't a list;
+  - the request's chunk numbers, enum, field order, missing temperature and 120 s timeout;
+  - `extract_and_store`'s storing, failures, retries and log;
+  - the database's transaction, guards, selection, CHECK, versions and cascade;
+  - the upload's reply, a failed extraction still 200, the obligations route and its 404;
+  - the scoring.
+- **An offline dry run of the measurement** with a fake model that quotes each label's anchor: precision 15/15, recall 14/14, topic 14/14, hours 15/15. Every label passes the rules, and the runner works end to end.
+- **The measurement** ([docs/eval/extraction.md](eval/extraction.md)), 15 calls:
+  - precision 14/14, recall 13/14, topic 13/13 and hours 14/14 in each of the 3 runs;
+  - no claim rejected, no call failed;
+  - a median call of 7.3 s.
+- **The timing calls:** 3, on three public PDFs, as above.
+- **The dev database:** `extract_all.py` extracted its 4 active documents (16 claims) in 1.4–17.8 s each. A second `--dry-run` found nothing left. The stored chunk ids match the index's.
+- **The dashboard:** lint clean, 48 tests, build.

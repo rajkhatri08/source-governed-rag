@@ -1,4 +1,6 @@
 """Stand-ins for the vector index and the Gemini API, shared by the pipeline and API tests."""
+import json
+
 import httpx
 from google import genai
 
@@ -30,3 +32,11 @@ def fake_gemini(respond) -> genai.Client:
 def reply_with(text: str) -> httpx.Response:
     """What the Gemini API sends back for a reply holding `text`."""
     return httpx.Response(200, json={"candidates": [{"content": {"role": "model", "parts": [{"text": text}]}}]})
+
+
+def reply_with_claims(claims: list, finish_reason: str = "STOP") -> httpx.Response:
+    """What the Gemini API sends back for an extraction listing `claims` (P2.2): JSON, why it stopped, token counts."""
+    return httpx.Response(200, json={
+        "candidates": [{"content": {"role": "model", "parts": [{"text": json.dumps(claims)}]},
+                        "finishReason": finish_reason}],
+        "usageMetadata": {"promptTokenCount": 100, "candidatesTokenCount": 20, "thoughtsTokenCount": 30}})

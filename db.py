@@ -2,7 +2,7 @@ import os
 import json
 from dotenv import load_dotenv
 from sqlalchemy import (create_engine, CheckConstraint, Column, ForeignKey, Integer, String, Float, DateTime, Text,
-                        Boolean, REAL, UniqueConstraint, text)
+                        Boolean, REAL, UniqueConstraint, or_, text)
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import declarative_base, sessionmaker
@@ -39,8 +39,10 @@ class AuditEntry(Base):
 
 class Document(Base):
     __tablename__ = "documents"
-    # From P2.1 (migration 0006): Postgres accepts only the two types
-    __table_args__ = (CheckConstraint("doc_type IN ('regulation', 'internal_policy')", name="ck_documents_doc_type"),)
+    # From P2.1 (migration 0006): Postgres accepts only the two types. From P2.2 (0007): only the two statuses
+    __table_args__ = (CheckConstraint("doc_type IN ('regulation', 'internal_policy')", name="ck_documents_doc_type"),
+                      CheckConstraint("extraction_status IN ('done', 'failed')",
+                                      name="ck_documents_extraction_status"))
 
     id = Column(Integer, primary_key=True)
     filename = Column(String(200), unique=True, nullable=False)
@@ -55,6 +57,11 @@ class Document(Base):
     # From P2.1: regulation or internal_policy. A row inserted without it, as the code before P2.1 inserts, gets
     # internal_policy from Postgres: an internal policy never sets the floor that others are compared with.
     doc_type = Column(String(20), nullable=False, server_default="internal_policy")
+    # From P2.2: the obligation extraction (extract.py). Null means never extracted: a row from before P2.2, or one whose
+    # upload stopped before its extraction ended. "done" comes with the extractor version that did it, even when it
+    # found nothing, so a document without obligations isn't extracted again. "failed": extract_all.py tries again.
+    extraction_status = Column(String(10))
+    extractor_version = Column(String(50))
 
 
 class DocumentChunk(Base):
@@ -93,6 +100,30 @@ class GovernanceEvent(Base):
     filename = Column(String(200), nullable=False, index=True)
     before = Column(Text, nullable=False)  # JSON: governance_of(document) before the change
     after = Column(Text, nullable=False)  # JSON: the same, after it
+
+
+class Obligation(Base):
+    """From P2.2: one obligation the extraction found in a chunk, kept because code verified it (extract.py).
+
+    Derived from the document's text, like document_chunks: extract_all.py can make it again. A row belongs to one
+    extractor version, and readers take the current version's rows only.
+    """
+    __tablename__ = "obligations"
+
+    id = Column(Integer, primary_key=True)
+    # ON DELETE CASCADE: deleting a document (only the clean-up after a failed upload does) deletes its obligations
+    document_id = Column(Integer, ForeignKey("documents.id", ondelete="CASCADE"), nullable=False, index=True)
+    chunk_id = Column(String(255), nullable=False, index=True)  # the chunk its quote is in (retrieve.make_chunk_id)
+    chunk_hash = Column(String(64), nullable=False)  # the SHA-256 of that chunk's text
+    topic = Column(String(30), nullable=False)  # one of extract.TOPICS
+    obligation = Column(Text, nullable=False)  # the model's summary of what must be done; not verified
+    recipient = Column(Text)  # who must be told or answered, in the quote's words; null if it names no one
+    value = Column(Integer)  # the time limit's number; null for a phrase such as "without undue delay"
+    unit = Column(Text)  # its unit as the quote words it: "hours", "working days"
+    hours = Column(Integer)  # the time limit in hours (a month counts 720); null when its unit can't be compared
+    quote = Column(Text, nullable=False)  # copied from the chunk, and checked to be there
+    extractor_version = Column(String(50), nullable=False)  # extract.EXTRACTOR_VERSION
+    created_at = Column(DateTime(timezone=True), nullable=False)
 
 
 class DuplicateDocument(Exception):
@@ -421,6 +452,81 @@ def read_stored_vectors(document_id: int, embedding_model: str) -> dict[str, tup
                 .filter(DocumentChunk.document_id == document_id, DocumentChunk.embedding_model == embedding_model)
                 .all())
         return {chunk_id: (content_hash, embedding) for chunk_id, content_hash, embedding in rows}
+    finally:
+        session.close()
+
+
+def save_obligations(document_id: int, rows: list[dict], version: str) -> bool:
+    """Store one document's verified obligations and mark it extracted by `version`, in one transaction.
+
+    From P2.2. `rows` are obligations rows without their document_id (pipeline.obligation_rows builds them). The
+    document's row stays locked until the commit (FOR UPDATE, as set_approved locks it), so two extractions of one
+    document at the same moment, an upload's and extract_all.py's, can't both store theirs: the second finds it done
+    with this version, stores nothing and returns False. True otherwise.
+    """
+    session = Session()
+    try:
+        doc = session.query(Document).filter(Document.id == document_id).with_for_update().one()
+        if doc.extraction_status == "done" and doc.extractor_version == version:
+            return False
+        now = datetime.now(timezone.utc)
+        session.add_all([Obligation(document_id=document_id, extractor_version=version, created_at=now, **row)
+                         for row in rows])
+        doc.extraction_status = "done"
+        doc.extractor_version = version
+        session.commit()
+        return True
+    finally:
+        session.close()
+
+
+def mark_extraction_failed(document_id: int) -> None:
+    """Record that a document's extraction failed, so extract_all.py tries it again. A success is never overwritten."""
+    session = Session()
+    try:
+        (session.query(Document)
+         .filter(Document.id == document_id, Document.extraction_status.is_distinct_from("done"))
+         .update({Document.extraction_status: "failed"}, synchronize_session=False))
+        session.commit()
+    finally:
+        session.close()
+
+
+def read_documents_to_extract(version: str) -> list[dict]:
+    """The active documents with stored text that extractor `version` hasn't extracted, in the order they were added.
+
+    Not extracted means never (null), failed, or done by another version. Retired documents are left out, as
+    backfill_vectors.py leaves them out; a document keeps its obligations through retire and reinstate.
+    """
+    session = Session()
+    try:
+        rows = (session.query(Document.id, Document.filename, Document.content)
+                .filter(Document.retired.isnot(True), Document.content.isnot(None), Document.content != "",
+                        or_(Document.extraction_status.is_distinct_from("done"),
+                            Document.extractor_version.is_distinct_from(version)))
+                .order_by(Document.id).all())
+        return [{"id": document_id, "filename": filename, "content": content}
+                for document_id, filename, content in rows]
+    finally:
+        session.close()
+
+
+def read_obligations(filename: str, version: str) -> dict | None:
+    """One document's obligations from extractor `version`, in the order they were stored, and its extraction status;
+    None if there is no such document."""
+    session = Session()
+    try:
+        doc = session.query(Document).filter(Document.filename == filename).first()
+        if doc is None:
+            return None
+        rows = (session.query(Obligation)
+                .filter(Obligation.document_id == doc.id, Obligation.extractor_version == version)
+                .order_by(Obligation.id).all())
+        obligations = [{"chunk_id": r.chunk_id, "topic": r.topic, "obligation": r.obligation,
+                        "recipient": r.recipient, "value": r.value, "unit": r.unit, "hours": r.hours,
+                        "quote": r.quote} for r in rows]
+        return {"filename": doc.filename, "extraction_status": doc.extraction_status,
+                "extractor_version": doc.extractor_version, "count": len(obligations), "obligations": obligations}
     finally:
         session.close()
 

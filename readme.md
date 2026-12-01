@@ -40,8 +40,8 @@ Browser (Next.js / Vercel)
 FastAPI (Render)
     |
     +--> ChromaDB          in-memory vector store, all-MiniLM-L6-v2 via ONNX (one thread)
-    +--> Gemini 3.6 Flash  grounded generation
-    +--> PostgreSQL (Neon) document text and metadata + audit log
+    +--> Gemini 3.6 Flash  grounded generation; obligation extraction at upload
+    +--> PostgreSQL (Neon) document text and metadata, extracted obligations + audit log
 ```
 
 ### Request flow
@@ -70,14 +70,16 @@ A chunk's id is `{filename}::{position}::{first 12 characters of the SHA-256 of 
 | `db.py` | SQLAlchemy models, audit log, documents and their governance (read for every question), retire and reinstate, the governance history |
 | `auth.py` | Reviewer tokens: reading `REVIEWER_TOKENS`, and finding whose token a request carries |
 | `api.py` | FastAPI endpoints, the reviewer check on governance changes, the upload limit |
-| `pipeline.py` | The question-answering pipeline, shared by the API and the evaluation |
-| `evals/` | Evaluation v2: 48 pre-registered questions, the harness and its scoring; the PDF test set and its measurement |
+| `pipeline.py` | The question-answering pipeline, shared by the API and the evaluation; storing a document's extracted obligations |
+| `extract.py` | Obligation extraction: the prompt and schema, the model call, and the rules every extracted claim must pass |
+| `evals/` | Evaluation v2: 48 pre-registered questions, the harness and its scoring; the PDF test set and its measurement; the obligation labels and the extraction's measurement |
 | `calibrate.py` | Threshold calibration against the labelled set |
 | `migrations/`, `alembic.ini` | Alembic schema migrations; `migrations/baseline_schema.txt` is the schema revision 0001 creates |
 | `print_schema.py` | Read-only schema print, to compare a database with the baseline before stamping it |
 | `migrate.py` | One-off load of document metadata into Postgres |
 | `backfill_content.py` | Fills the stored text of documents created before it was kept, from the seed files in `documents/` |
 | `backfill_vectors.py` | Stores the vectors of existing documents' chunks, so startup doesn't embed them again |
+| `extract_all.py` | Extracts the obligations of documents not yet extracted: those from before extraction existed, and any whose extraction failed |
 | `tests/`, `testdb.py` | The pytest suite; `testdb.py` keeps the tests on the `compliance_test` database and off any other |
 
 ---
@@ -160,6 +162,34 @@ PDF text is extracted with `pypdf` and cleaned in stages:
 
 A name that is already taken is refused next, before minutes of embedding are spent on it. Only then are the chunks embedded, and only then are the row, its text and its chunks' vectors inserted, in one transaction. That early name check doesn't decide: Postgres's unique constraint does, so two simultaneous uploads of one name can't both succeed. If indexing then fails, the row is removed again and the upload reports that nothing was saved. One upload is processed at a time; another arriving meanwhile is asked to try again in a few minutes. Uploading needs no token, so each client address may upload 10 times an hour (see [Who may change governance](#who-may-change-governance)).
 
+## Obligations, extracted at upload
+
+When sources disagree about a deadline, Phase 2 shows which regulation sets the floor and which internal policy falls short of it. The inputs come from the documents themselves, read once when each is uploaded. **The model extracts; code decides.**
+
+After an upload is stored and indexed, one Gemini call reads the whole document, its chunks numbered, and lists the obligations that say when something must happen: a time limit ("within 72 hours"), a period ("for three years"), or a timing phrase without a number ("without undue delay"). For each it gives the chunk, a quote copied from it, a topic (breach notification, data subject requests, incident escalation, vendor assessment, retention, or other), a short summary, the recipient, and the number and unit. The reply is structured output: JSON in a fixed schema, the topics an enum.
+
+**Code checks every claim and keeps it only if it passes every rule.** It never edits a claim: it keeps it exactly as made, or rejects it with the first rule it fails.
+1. **Well-formed:** every field there with its type; a number from 1 to 100,000; one of the six topics.
+2. **Its chunk exists** in this document.
+3. **Its quote is in that chunk,** case and whitespace ignored.
+4. **Its number is in the quote,** as digits standing alone (not part of 172, 1.5 or 1,000) or as an English word up to ninety-nine ("seventy-two").
+5. **Its unit goes with that number:** right after it, or one word later ("two further months"), unless that word is "working" or "business". So "5 working days" can't pass as 5 days, and a quote holding "30 days" and "72 hours" can't yield 30 hours.
+6. **Its recipient, if any, is in the quote.**
+
+A kept claim's deadline is converted to hours: a day is 24, a week 168, a month 720 (30 days), a year 8,760. Any other unit, such as working days, is stored but never compared, because a working day isn't 24 hours. The original number and unit are kept for display. The model never writes a chunk's id or hash: code fills them in from the chunk number.
+
+A failed extraction never fails the upload. The model may be busy, its reply may stop early or not be JSON, or the database may fail; the document is then searchable all the same, and marked `failed`. `extract_all.py` extracts every document not yet extracted: those uploaded before extraction existed, those whose extraction failed, and all of them again after the prompt or a rule changes (the extractor version). A document with no obligations is marked extracted too, so it isn't sent again. Rejected claims are logged with their reason, never their quote.
+
+`GET /documents/{filename}/obligations` lists a document's kept claims with their quotes: what a reviewer reads before approving it.
+
+**Measured** ([docs/eval/extraction.md](docs/eval/extraction.md)) on the five seed documents, against 15 hand labels frozen before the first call, over 3 runs:
+- **precision** 14 of 14 in each run: of the kept claims with a number, the share that are real;
+- **recall** 13 of 14: the miss, in every run, was GDPR's permission to extend the one-month deadline by two months;
+- **topics** 13 of 13;
+- **no claim rejected.**
+
+The call takes 3–24 seconds, set by how much the model thinks, which follows how many obligations a document holds rather than its length.
+
 ---
 
 ## Retirement, not deletion
@@ -232,6 +262,8 @@ The out-of-corpus questions are deliberately plausible. Testing with obviously u
 
 **Evaluation v2** (`evals/`) keeps these 23 questions verbatim and adds 25 more (casual paraphrases, one question per governance state, conflicting deadlines and harder out-of-corpus cases), all labelled before any run and then frozen. It calls the same function as `/query`, against a dedicated database seeded to a fixed governance state with a fixed date, and scores refusals, expected facts and tiers automatically, each over a fixed denominator. The first run ([docs/eval/baseline.md](docs/eval/baseline.md)) refuses correctly on 36 of 48 questions, includes the expected facts in 17 of 34 answers, and gives the expected tier on 28 of 48. These are lower than the chunking results above, which came from an earlier harness that sent the top 3 chunks to the model with no relevance filter and was scored by hand. Every miss traces to retrieval: either the chunk with the answer did not pass the 1.2 cutoff, or a whole-document policy chunk passed it, or failed to, and changed the tier.
 
+**The obligation extraction** is measured on its own ([docs/eval/extraction.md](docs/eval/extraction.md)): `python -m evals.run_extraction --label <name>` runs the five seed documents through the code an upload runs, three times, and scores the claims against `evals/obligation_labels.py`. It needs no database, and caches the model's replies, so scoring again after a rule changes costs nothing.
+
 ---
 
 ## Running locally
@@ -261,7 +293,13 @@ python backfill_content.py
 python backfill_vectors.py
 ```
 
-`backfill_vectors.py` stores each chunk's vector, so the API starts without re-embedding; without it, startup still works, embedding the documents again. `MAX_UPLOAD_CHUNKS` in `.env` raises the upload chunk limit (300 by default), for example to try a long regulation locally.
+`backfill_vectors.py` stores each chunk's vector, so the API starts without re-embedding; without it, startup still works, embedding the documents again. Then extract the seed documents' obligations (one model call each; `--dry-run` lists them without calling):
+
+```bash
+python extract_all.py
+```
+
+Uploads extract their own. `MAX_UPLOAD_CHUNKS` in `.env` raises the upload chunk limit (300 by default), for example to try a long regulation locally.
 
 Every schema change is an Alembic migration in `migrations/versions/`. `alembic upgrade head` applies the ones a database hasn't had yet; `alembic upgrade 0001:head --sql` prints their SQL without connecting. A `DATABASE_URL` set in the shell takes precedence over `.env`. The migrations only add columns or tables, so the code already deployed keeps working while a database is migrated ahead of a deploy.
 
@@ -294,7 +332,8 @@ The frontend is a separate repository: [compliance-dashboard](https://github.com
 | GET | `/health` | Always HTTP 200: `status` (`ok` or `degraded`), whether the database answers, documents and chunks indexed, and the documents that failed to index at startup, each with a reason |
 | POST | `/query` | Ask a question; returns answer, tier, reason, `refused` (true when there is no answer), warnings, sources, distances and `timings_ms` (retrieval, governance read, generation, audit write, total) |
 | GET | `/documents` | Document inventory in upload order, with each document's type and computed expiry status |
-| POST | `/upload` | Upload a `.txt` or `.pdf` (at most 10 MB, 300 pages and 300 chunks, or 100 chunks on the live server), with its owner, version, review date and type (`doc_type`: `regulation` or `internal_policy`, the default); stored in Postgres with its vectors, indexed immediately, unapproved by default |
+| GET | `/documents/{filename}/obligations` | A document's extracted obligations, each with its quote, topic, recipient, number, unit and hours, and its extraction status (`done`, `failed`, or `null` for not yet extracted) |
+| POST | `/upload` | Upload a `.txt` or `.pdf` (at most 10 MB, 300 pages and 300 chunks, or 100 chunks on the live server), with its owner, version, review date and type (`doc_type`: `regulation` or `internal_policy`, the default); stored in Postgres with its vectors, indexed immediately, unapproved by default; then its obligations are extracted, and the reply gives `extraction_status` (`done` or `failed`) and how many were kept |
 | GET | `/reviewer` | The name of the reviewer whose token is sent (reviewer token): the dashboard's sign-in check |
 | POST | `/documents/{filename}/approve` | Approve a document (reviewer token) |
 | POST | `/documents/{filename}/unapprove` | Revoke approval (reviewer token) |
@@ -352,6 +391,19 @@ From Ship 2.2 a question is embedded at its own length and the model runs on one
 
 **The model can ignore the refusal instruction.** A refusal is recognised by the token the prompt asks for (`NO_ANSWER_IN_CONTEXT`). A model that answers a question its sources don't cover, or refuses in its own words without the token, isn't caught: its reply is shown as an answer and tiered by its sources. In the P0.4 evaluation, each of the model's 14 refusals was the bare token and no answer refused in words ([docs/eval/p0.4.md](docs/eval/p0.4.md)), but that is 41 replies from one model version. A reply that mixes a partial answer with the token is refused, by design.
 
+**Whole documents are sent to Gemini.** Each uploaded document goes to Google's Gemini API in full, once, at upload, so its obligations can be extracted, and the passages relevant to each question go with that question. The dashboard's upload form says so. Embeddings are computed on the server and never leave it.
+
+**The obligation extraction has blind spots.**
+- **Its topics are fixed and GDPR-shaped:** breach notification, data subject requests, incident escalation, vendor assessment and retention. Anything else is `other`.
+- **A number must be written as digits or as an English word up to ninety-nine.** "A week", "a month" or "an hour" has no number, so such a claim is rejected, as is a number in another language. In a public privacy policy this rejected one claim that was arguably right.
+- **Working days and business days are kept but never compared,** and a month counts 30 days.
+- **Code checks the quote, the number, the unit and the recipient, not the topic or the one-line summary.** A real quote filed under the wrong topic passes; on the seed documents, every topic was right (13 of 13).
+- **A document's claims come from the one model call at its upload.** Three runs on the seed documents gave the same claims, but runs can differ.
+- **It was measured on five short documents and 15 labels written by one person,** so recall on unfamiliar documents is unmeasured.
+- **A failed extraction leaves the document without claims** until someone runs `extract_all.py`. The document stays searchable.
+
+**The extraction lengthens uploads.** One call per upload took 3 to 24 seconds locally, set by how long the model thinks, which follows how many obligations a document holds. A short PDF's upload on the free server would roughly double (an estimate until it is timed there). Another upload waits meanwhile.
+
 **Reviewer tokens are static shared secrets.** A token never expires and can't be limited to some actions: there are no roles. It is sent with every change, and replacing one means changing `REVIEWER_TOKENS` and restarting. The dashboard keeps it in the tab's session storage, where any script running on the page can read it: a cross-site scripting bug would leak it. Production would use single sign-on (OIDC) with roles and short-lived tokens, kept where page scripts can't reach them.
 
 **The upload limit is per address, and kept in memory.** It resets whenever the server restarts or sleeps. On the live server, the address is the one Render's proxy passes on (`FORWARDED_ALLOW_IPS=*`). On 29 Nov the access log showed each visitor's own address, as Render said in 2021 it would; but a 2024 report by a user says a visitor can add an address of their own, so a determined visitor may get a fresh allowance. The limit stops a careless flood, not a determined attacker. What bounds the harm is that every upload starts unapproved, within the size, page and chunk limits, one at a time.
@@ -360,7 +412,7 @@ From Ship 2.2 a question is embedded at its own length and the model runs on one
 
 **Answers are shown with only a little Markdown.** The dashboard draws an answer's paragraphs, line breaks, lists, bold, italics and inline code, and shows everything else exactly as typed: HTML, images, links and headings. An answer can repeat text planted in an uploaded document, and an image would make the browser fetch its address, which could carry data away; a link could be clicked. The renderer is the dashboard's own, about 170 lines with its comments: it makes only a handful of elements, takes no attribute from the answer, and lets React escape all the text.
 
-**Tests check logic, not answers.** The unit tests cover the tier rules and their order, the refusal check, the chunker, PDF cleaning, every upload check, chunk ids, the audit row, the mapping of model failures to 503 (through the real Gemini SDK on a simulated network) and the CORS headers on error responses, reviewer tokens (missing, wrong, unset, malformed) and the upload limit. The database tests run against a real Postgres built by the migrations: storing an upload with its vectors, a duplicate refused by the database's own unique constraint, the clean-up after a failed index, the approve, revoke, retire and reinstate endpoints, a question's audit row, and an approval, a revocation, a retirement and a reinstatement each changing the next answer on the same index, with no restart. They also cover each change's governance event, written in the change's own transaction, and Postgres refusing to update, delete or truncate the history. CI runs them all on every push. Whether an answer is right is the evaluation's job, not the tests'. Still untested: two uploads of one name racing each other (the test reproduces the second insert, not the race), the startup handler as a whole (its parts are tested separately), and the dashboard's pages in a browser. CI lints and builds the dashboard, and unit-tests its API calls (the wait for `/health`, the wait after a quiet spell, the time limits), the text it builds from replies, and the HTML it draws from answers, an answer carrying HTML, an image and a link included.
+**Tests check logic, not answers.** The unit tests cover the tier rules and their order, the refusal check, the chunker, PDF cleaning, every upload check, chunk ids, the audit row, the mapping of model failures to 503 (through the real Gemini SDK on a simulated network) and the CORS headers on error responses, reviewer tokens (missing, wrong, unset, malformed) and the upload limit. The database tests run against a real Postgres built by the migrations: storing an upload with its vectors, a duplicate refused by the database's own unique constraint, the clean-up after a failed index, the approve, revoke, retire and reinstate endpoints, a question's audit row, and an approval, a revocation, a retirement and a reinstatement each changing the next answer on the same index, with no restart. They also cover each change's governance event, written in the change's own transaction, and Postgres refusing to update, delete or truncate the history. CI runs them all on every push. The obligation extraction's tests cover every rule a claim must pass, a reply that stops early or isn't JSON, a busy model (retried by the backfill, never by an upload), and the claims and the document's extraction status stored in one transaction, never twice for one version. Whether an answer is right is the evaluation's job, not the tests'. Still untested: two uploads of one name racing each other (the test reproduces the second insert, not the race), the startup handler as a whole (its parts are tested separately), and the dashboard's pages in a browser. CI lints and builds the dashboard, and unit-tests its API calls (the wait for `/health`, the wait after a quiet spell, the time limits), the text it builds from replies, and the HTML it draws from answers, an answer carrying HTML, an image and a link included.
 
 **Heading detection is pattern-based.** The chunker recognises two kinds of heading: a line that is exactly `Art. N GDPR` (a long article is then split at its numbered paragraphs, `1.`, `2.` …) and a line starting `Section N.`. A document structured any other way — "Article 5", "§ 3", "1.1" — gets the fallback: lines packed into chunks of up to 1,000 characters. It splits only between lines, so in a hard-wrapped text file a chunk can end mid-paragraph, and a single line over 1,500 characters is cut into 1,000-character pieces overlapping by 50, wherever the cuts fall.
 

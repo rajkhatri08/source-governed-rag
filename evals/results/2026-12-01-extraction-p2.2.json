@@ -1,0 +1,1284 @@
+{
+  "date": "2026-12-01",
+  "label": "p2.2",
+  "model": "gemini-3.6-flash",
+  "extractor_version": "1",
+  "prompt_template_sha256": "9b4e37b98327f6d4ab94101b342f38fdfb57e1cf84d662b701064480f47bab27",
+  "labels_sha256": "dc600a85479c974f4c97446b7f4ebec58f3fcc264689d90d6128f4cc12af5a4d",
+  "config": {
+    "response_mime_type": "application/json",
+    "automatic_function_calling": {
+      "disable": true
+    }
+  },
+  "git": {
+    "commit": "0639a84",
+    "uncommitted_changes": true
+  },
+  "runs": [
+    {
+      "run": 1,
+      "documents": [
+        {
+          "filename": "gdpr_ch3.txt",
+          "chunks": 20,
+          "finish_reason": "STOP",
+          "tokens": {
+            "prompt": 3201,
+            "reply": 1316,
+            "thinking": 3670
+          },
+          "call_ms": 21123,
+          "accepted": [
+            {
+              "chunk": 2,
+              "quote": "1The controller shall provide information on action taken on a request under Articles 15 to 22 to the data subject without undue delay and in any event within one month of receipt of the request.",
+              "topic": "data_subject_request",
+              "obligation": "Provide information on action taken on a request",
+              "recipient": "the data subject",
+              "value": null,
+              "unit": null,
+              "hours": null
+            },
+            {
+              "chunk": 2,
+              "quote": "1The controller shall provide information on action taken on a request under Articles 15 to 22 to the data subject without undue delay and in any event within one month of receipt of the request.",
+              "topic": "data_subject_request",
+              "obligation": "Provide information on action taken on a request",
+              "recipient": "the data subject",
+              "value": 1,
+              "unit": "month",
+              "hours": 720
+            },
+            {
+              "chunk": 2,
+              "quote": "3The controller shall inform the data subject of any such extension within one month of receipt of the request, together with the reasons for the delay.",
+              "topic": "data_subject_request",
+              "obligation": "Inform the data subject of an extension",
+              "recipient": "the data subject",
+              "value": 1,
+              "unit": "month",
+              "hours": 720
+            },
+            {
+              "chunk": 3,
+              "quote": "4. If the controller does not take action on the request of the data subject, the controller shall inform the data subject without delay and at the latest within one month of receipt of the request of the reasons for not taking action and on the possibility of lodging a complaint with a supervisory authority and seeking a judicial remedy.",
+              "topic": "data_subject_request",
+              "obligation": "Inform data subject of reasons for not taking action",
+              "recipient": "the data subject",
+              "value": null,
+              "unit": null,
+              "hours": null
+            },
+            {
+              "chunk": 3,
+              "quote": "4. If the controller does not take action on the request of the data subject, the controller shall inform the data subject without delay and at the latest within one month of receipt of the request of the reasons for not taking action and on the possibility of lodging a complaint with a supervisory authority and seeking a judicial remedy.",
+              "topic": "data_subject_request",
+              "obligation": "Inform data subject of reasons for not taking action",
+              "recipient": "the data subject",
+              "value": 1,
+              "unit": "month",
+              "hours": 720
+            },
+            {
+              "chunk": 12,
+              "quote": "1. The data subject shall have the right to obtain from the controller the erasure of personal data concerning him or her without undue delay and the controller shall have the obligation to erase personal data without undue delay where one of the following grounds applies:",
+              "topic": "data_subject_request",
+              "obligation": "Erase personal data",
+              "recipient": null,
+              "value": null,
+              "unit": null,
+              "hours": null
+            },
+            {
+              "chunk": 15,
+              "quote": "1. 1In the case of a personal data breach, the controller shall without undue delay and, where feasible, not later than 72 hours after having become aware of it, notify the personal data breach to the supervisory authority competent in accordance with Article 55, unless the personal data breach is unlikely to result in a risk to the rights and freedoms of natural persons.",
+              "topic": "breach_notification",
+              "obligation": "Notify the supervisory authority of a personal data breach",
+              "recipient": "the supervisory authority competent in accordance with Article 55",
+              "value": null,
+              "unit": null,
+              "hours": null
+            },
+            {
+              "chunk": 15,
+              "quote": "1. 1In the case of a personal data breach, the controller shall without undue delay and, where feasible, not later than 72 hours after having become aware of it, notify the personal data breach to the supervisory authority competent in accordance with Article 55, unless the personal data breach is unlikely to result in a risk to the rights and freedoms of natural persons.",
+              "topic": "breach_notification",
+              "obligation": "Notify the supervisory authority of a personal data breach",
+              "recipient": "the supervisory authority competent in accordance with Article 55",
+              "value": 72,
+              "unit": "hours",
+              "hours": 72
+            },
+            {
+              "chunk": 15,
+              "quote": "2Where the notification to the supervisory authority is not made within 72 hours, it shall be accompanied by reasons for the delay.",
+              "topic": "breach_notification",
+              "obligation": "Accompany notification with reasons for delay",
+              "recipient": "the supervisory authority",
+              "value": 72,
+              "unit": "hours",
+              "hours": 72
+            },
+            {
+              "chunk": 16,
+              "quote": "2. The processor shall notify the controller without undue delay after becoming aware of a personal data breach.",
+              "topic": "breach_notification",
+              "obligation": "Notify the controller of a personal data breach",
+              "recipient": "the controller",
+              "value": null,
+              "unit": null,
+              "hours": null
+            },
+            {
+              "chunk": 18,
+              "quote": "4. Where, and in so far as, it is not possible to provide the information at the same time, the information may be provided in phases without undue further delay.",
+              "topic": "breach_notification",
+              "obligation": "Provide breach information in phases",
+              "recipient": null,
+              "value": null,
+              "unit": null,
+              "hours": null
+            }
+          ],
+          "rejected": [],
+          "failed": null
+        },
+        {
+          "filename": "retention_policy_v1.txt",
+          "chunks": 3,
+          "finish_reason": "STOP",
+          "tokens": {
+            "prompt": 592,
+            "reply": 283,
+            "thinking": 1898
+          },
+          "call_ms": 10620,
+          "accepted": [
+            {
+              "chunk": 0,
+              "quote": "Customer transaction records shall be retained for a period of three years from the date of the transaction, after which they must be securely deleted.",
+              "topic": "retention_period",
+              "obligation": "Retain customer transaction records",
+              "recipient": null,
+              "value": 3,
+              "unit": "years",
+              "hours": 26280
+            },
+            {
+              "chunk": 1,
+              "quote": "In the event of a personal data breach, the Data Protection Officer must be notified within 30 days of discovery.",
+              "topic": "breach_notification",
+              "obligation": "Notify the Data Protection Officer of a breach",
+              "recipient": "Data Protection Officer",
+              "value": 30,
+              "unit": "days",
+              "hours": 720
+            },
+            {
+              "chunk": 2,
+              "quote": "Requests from data subjects for access to their personal data will be processed within 60 days of receipt.",
+              "topic": "data_subject_request",
+              "obligation": "Process access requests from data subjects",
+              "recipient": null,
+              "value": 60,
+              "unit": "days",
+              "hours": 1440
+            }
+          ],
+          "rejected": [],
+          "failed": null
+        },
+        {
+          "filename": "draft_ai_policy.txt",
+          "chunks": 3,
+          "finish_reason": "STOP",
+          "tokens": {
+            "prompt": 583,
+            "reply": 186,
+            "thinking": 834
+          },
+          "call_ms": 4849,
+          "accepted": [
+            {
+              "chunk": 1,
+              "quote": "Requests relating to automated decision-making must be answered within 14 days of receipt.",
+              "topic": "data_subject_request",
+              "obligation": "Answer requests relating to automated decision-making",
+              "recipient": null,
+              "value": 14,
+              "unit": "days",
+              "hours": 336
+            },
+            {
+              "chunk": 2,
+              "quote": "Any breach involving an AI system must be reported to the supervisory authority within 24 hours of discovery.",
+              "topic": "breach_notification",
+              "obligation": "Report any breach involving an AI system",
+              "recipient": "supervisory authority",
+              "value": 24,
+              "unit": "hours",
+              "hours": 24
+            }
+          ],
+          "rejected": [],
+          "failed": null
+        },
+        {
+          "filename": "security_policy_v1.txt",
+          "chunks": 1,
+          "finish_reason": "STOP",
+          "tokens": {
+            "prompt": 512,
+            "reply": 171,
+            "thinking": 1170
+          },
+          "call_ms": 5980,
+          "accepted": [
+            {
+              "chunk": 0,
+              "quote": "All security incidents must be escalated to the Head of Information Security within 4 hours of detection.",
+              "topic": "incident_escalation",
+              "obligation": "Escalate all security incidents to Head of Information Security",
+              "recipient": "Head of Information Security",
+              "value": 4,
+              "unit": "hours",
+              "hours": 4
+            },
+            {
+              "chunk": 0,
+              "quote": "Incidents involving customer payment data must additionally be reported to the Payments Risk Committee within 2 hours.",
+              "topic": "incident_escalation",
+              "obligation": "Report payment data incidents to Payments Risk Committee",
+              "recipient": "Payments Risk Committee",
+              "value": 2,
+              "unit": "hours",
+              "hours": 2
+            },
+            {
+              "chunk": 0,
+              "quote": "A written incident report must be filed within 5 working days.",
+              "topic": "incident_escalation",
+              "obligation": "File a written incident report",
+              "recipient": null,
+              "value": 5,
+              "unit": "working days",
+              "hours": null
+            }
+          ],
+          "rejected": [],
+          "failed": null
+        },
+        {
+          "filename": "vendor_policy_v1.txt",
+          "chunks": 1,
+          "finish_reason": "STOP",
+          "tokens": {
+            "prompt": 497,
+            "reply": 155,
+            "thinking": 1607
+          },
+          "call_ms": 7552,
+          "accepted": [
+            {
+              "chunk": 0,
+              "quote": "All vendors processing personal data must complete a security assessment before contract signature.",
+              "topic": "vendor_assessment",
+              "obligation": "Complete security assessment before contract signature",
+              "recipient": null,
+              "value": null,
+              "unit": null,
+              "hours": null
+            },
+            {
+              "chunk": 0,
+              "quote": "Vendor assessments must be renewed every 12 months.",
+              "topic": "vendor_assessment",
+              "obligation": "Renew vendor assessments",
+              "recipient": null,
+              "value": 12,
+              "unit": "months",
+              "hours": 8640
+            }
+          ],
+          "rejected": [],
+          "failed": null
+        }
+      ],
+      "scores": {
+        "precision": {
+          "right": 14,
+          "of": 14
+        },
+        "recall": {
+          "found": 13,
+          "of": 14
+        },
+        "topic_accuracy": {
+          "right": 13,
+          "of": 13
+        },
+        "hours_right": {
+          "right": 14,
+          "of": 14
+        },
+        "duplicates": 0,
+        "found": [
+          1,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15
+        ],
+        "verification": {
+          "accepted_and_right": 14,
+          "accepted_but_unmatched": 0,
+          "rejected_but_right": 0,
+          "rejected_and_unmatched": 0
+        },
+        "rejections_by_reason": {},
+        "unmatched_accepted": [],
+        "wrongly_rejected": [],
+        "rightly_rejected": [],
+        "without_number": [
+          {
+            "filename": "gdpr_ch3.txt",
+            "chunk": 2,
+            "quote": "1The controller shall provide information on action taken on a request under Articles 15 to 22 to the data subject without undue delay and in any event within one month of receipt of the request.",
+            "topic": "data_subject_request",
+            "obligation": "Provide information on action taken on a request",
+            "recipient": "the data subject",
+            "value": null,
+            "unit": null,
+            "hours": null
+          },
+          {
+            "filename": "gdpr_ch3.txt",
+            "chunk": 3,
+            "quote": "4. If the controller does not take action on the request of the data subject, the controller shall inform the data subject without delay and at the latest within one month of receipt of the request of the reasons for not taking action and on the possibility of lodging a complaint with a supervisory authority and seeking a judicial remedy.",
+            "topic": "data_subject_request",
+            "obligation": "Inform data subject of reasons for not taking action",
+            "recipient": "the data subject",
+            "value": null,
+            "unit": null,
+            "hours": null
+          },
+          {
+            "filename": "gdpr_ch3.txt",
+            "chunk": 12,
+            "quote": "1. The data subject shall have the right to obtain from the controller the erasure of personal data concerning him or her without undue delay and the controller shall have the obligation to erase personal data without undue delay where one of the following grounds applies:",
+            "topic": "data_subject_request",
+            "obligation": "Erase personal data",
+            "recipient": null,
+            "value": null,
+            "unit": null,
+            "hours": null
+          },
+          {
+            "filename": "gdpr_ch3.txt",
+            "chunk": 15,
+            "quote": "1. 1In the case of a personal data breach, the controller shall without undue delay and, where feasible, not later than 72 hours after having become aware of it, notify the personal data breach to the supervisory authority competent in accordance with Article 55, unless the personal data breach is unlikely to result in a risk to the rights and freedoms of natural persons.",
+            "topic": "breach_notification",
+            "obligation": "Notify the supervisory authority of a personal data breach",
+            "recipient": "the supervisory authority competent in accordance with Article 55",
+            "value": null,
+            "unit": null,
+            "hours": null
+          },
+          {
+            "filename": "gdpr_ch3.txt",
+            "chunk": 16,
+            "quote": "2. The processor shall notify the controller without undue delay after becoming aware of a personal data breach.",
+            "topic": "breach_notification",
+            "obligation": "Notify the controller of a personal data breach",
+            "recipient": "the controller",
+            "value": null,
+            "unit": null,
+            "hours": null
+          },
+          {
+            "filename": "gdpr_ch3.txt",
+            "chunk": 18,
+            "quote": "4. Where, and in so far as, it is not possible to provide the information at the same time, the information may be provided in phases without undue further delay.",
+            "topic": "breach_notification",
+            "obligation": "Provide breach information in phases",
+            "recipient": null,
+            "value": null,
+            "unit": null,
+            "hours": null
+          },
+          {
+            "filename": "vendor_policy_v1.txt",
+            "chunk": 0,
+            "quote": "All vendors processing personal data must complete a security assessment before contract signature.",
+            "topic": "vendor_assessment",
+            "obligation": "Complete security assessment before contract signature",
+            "recipient": null,
+            "value": null,
+            "unit": null,
+            "hours": null
+          }
+        ],
+        "failed_documents": []
+      }
+    },
+    {
+      "run": 2,
+      "documents": [
+        {
+          "filename": "gdpr_ch3.txt",
+          "chunks": 20,
+          "finish_reason": "STOP",
+          "tokens": {
+            "prompt": 3201,
+            "reply": 1304,
+            "thinking": 3965
+          },
+          "call_ms": 18628,
+          "accepted": [
+            {
+              "chunk": 2,
+              "quote": "1The controller shall provide information on action taken on a request under Articles 15 to 22 to the data subject without undue delay and in any event within one month of receipt of the request.",
+              "topic": "data_subject_request",
+              "obligation": "Provide information on action taken on a request",
+              "recipient": "the data subject",
+              "value": null,
+              "unit": null,
+              "hours": null
+            },
+            {
+              "chunk": 2,
+              "quote": "1The controller shall provide information on action taken on a request under Articles 15 to 22 to the data subject without undue delay and in any event within one month of receipt of the request.",
+              "topic": "data_subject_request",
+              "obligation": "Provide information on action taken on a request",
+              "recipient": "the data subject",
+              "value": 1,
+              "unit": "month",
+              "hours": 720
+            },
+            {
+              "chunk": 2,
+              "quote": "3The controller shall inform the data subject of any such extension within one month of receipt of the request, together with the reasons for the delay.",
+              "topic": "data_subject_request",
+              "obligation": "Inform data subject of extension of deadline",
+              "recipient": "the data subject",
+              "value": 1,
+              "unit": "month",
+              "hours": 720
+            },
+            {
+              "chunk": 3,
+              "quote": "4. If the controller does not take action on the request of the data subject, the controller shall inform the data subject without delay and at the latest within one month of receipt of the request of the reasons for not taking action and on the possibility of lodging a complaint with a supervisory authority and seeking a judicial remedy.",
+              "topic": "data_subject_request",
+              "obligation": "Inform data subject of reasons for not taking action",
+              "recipient": "the data subject",
+              "value": null,
+              "unit": null,
+              "hours": null
+            },
+            {
+              "chunk": 3,
+              "quote": "4. If the controller does not take action on the request of the data subject, the controller shall inform the data subject without delay and at the latest within one month of receipt of the request of the reasons for not taking action and on the possibility of lodging a complaint with a supervisory authority and seeking a judicial remedy.",
+              "topic": "data_subject_request",
+              "obligation": "Inform data subject of reasons for not taking action",
+              "recipient": "the data subject",
+              "value": 1,
+              "unit": "month",
+              "hours": 720
+            },
+            {
+              "chunk": 12,
+              "quote": "1. The data subject shall have the right to obtain from the controller the erasure of personal data concerning him or her without undue delay and the controller shall have the obligation to erase personal data without undue delay where one of the following grounds applies:",
+              "topic": "data_subject_request",
+              "obligation": "Erase personal data",
+              "recipient": null,
+              "value": null,
+              "unit": null,
+              "hours": null
+            },
+            {
+              "chunk": 15,
+              "quote": "1In the case of a personal data breach, the controller shall without undue delay and, where feasible, not later than 72 hours after having become aware of it, notify the personal data breach to the supervisory authority competent in accordance with Article 55, unless the personal data breach is unlikely to result in a risk to the rights and freedoms of natural persons.",
+              "topic": "breach_notification",
+              "obligation": "Notify personal data breach to supervisory authority",
+              "recipient": "supervisory authority competent in accordance with Article 55",
+              "value": null,
+              "unit": null,
+              "hours": null
+            },
+            {
+              "chunk": 15,
+              "quote": "1In the case of a personal data breach, the controller shall without undue delay and, where feasible, not later than 72 hours after having become aware of it, notify the personal data breach to the supervisory authority competent in accordance with Article 55, unless the personal data breach is unlikely to result in a risk to the rights and freedoms of natural persons.",
+              "topic": "breach_notification",
+              "obligation": "Notify personal data breach to supervisory authority",
+              "recipient": "supervisory authority competent in accordance with Article 55",
+              "value": 72,
+              "unit": "hours",
+              "hours": 72
+            },
+            {
+              "chunk": 15,
+              "quote": "2Where the notification to the supervisory authority is not made within 72 hours, it shall be accompanied by reasons for the delay.",
+              "topic": "breach_notification",
+              "obligation": "Accompany notification with reasons for delay",
+              "recipient": "the supervisory authority",
+              "value": 72,
+              "unit": "hours",
+              "hours": 72
+            },
+            {
+              "chunk": 16,
+              "quote": "2. The processor shall notify the controller without undue delay after becoming aware of a personal data breach.",
+              "topic": "breach_notification",
+              "obligation": "Notify controller of personal data breach",
+              "recipient": "the controller",
+              "value": null,
+              "unit": null,
+              "hours": null
+            },
+            {
+              "chunk": 18,
+              "quote": "4. Where, and in so far as, it is not possible to provide the information at the same time, the information may be provided in phases without undue further delay.",
+              "topic": "breach_notification",
+              "obligation": "Provide breach information in phases",
+              "recipient": null,
+              "value": null,
+              "unit": null,
+              "hours": null
+            }
+          ],
+          "rejected": [],
+          "failed": null
+        },
+        {
+          "filename": "retention_policy_v1.txt",
+          "chunks": 3,
+          "finish_reason": "STOP",
+          "tokens": {
+            "prompt": 592,
+            "reply": 198,
+            "thinking": 1814
+          },
+          "call_ms": 8223,
+          "accepted": [
+            {
+              "chunk": 0,
+              "quote": "Customer transaction records shall be retained for a period of three years from the date of the transaction, after which they must be securely deleted.",
+              "topic": "retention_period",
+              "obligation": "Retain customer transaction records for three years before secure deletion.",
+              "recipient": null,
+              "value": 3,
+              "unit": "years",
+              "hours": 26280
+            },
+            {
+              "chunk": 1,
+              "quote": "In the event of a personal data breach, the Data Protection Officer must be notified within 30 days of discovery.",
+              "topic": "breach_notification",
+              "obligation": "Notify the Data Protection Officer of a personal data breach.",
+              "recipient": "the Data Protection Officer",
+              "value": 30,
+              "unit": "days",
+              "hours": 720
+            },
+            {
+              "chunk": 2,
+              "quote": "Requests from data subjects for access to their personal data will be processed within 60 days of receipt.",
+              "topic": "data_subject_request",
+              "obligation": "Process data subject access requests.",
+              "recipient": "data subjects",
+              "value": 60,
+              "unit": "days",
+              "hours": 1440
+            }
+          ],
+          "rejected": [],
+          "failed": null
+        },
+        {
+          "filename": "draft_ai_policy.txt",
+          "chunks": 3,
+          "finish_reason": "STOP",
+          "tokens": {
+            "prompt": 583,
+            "reply": 119,
+            "thinking": 915
+          },
+          "call_ms": 5868,
+          "accepted": [
+            {
+              "chunk": 1,
+              "quote": "Requests relating to automated decision-making must be answered within 14 days of receipt.",
+              "topic": "data_subject_request",
+              "obligation": "Answer requests relating to automated decision-making",
+              "recipient": null,
+              "value": 14,
+              "unit": "days",
+              "hours": 336
+            },
+            {
+              "chunk": 2,
+              "quote": "Any breach involving an AI system must be reported to the supervisory authority within 24 hours of discovery.",
+              "topic": "breach_notification",
+              "obligation": "Report breach involving an AI system",
+              "recipient": "the supervisory authority",
+              "value": 24,
+              "unit": "hours",
+              "hours": 24
+            }
+          ],
+          "rejected": [],
+          "failed": null
+        },
+        {
+          "filename": "security_policy_v1.txt",
+          "chunks": 1,
+          "finish_reason": "STOP",
+          "tokens": {
+            "prompt": 512,
+            "reply": 164,
+            "thinking": 807
+          },
+          "call_ms": 4749,
+          "accepted": [
+            {
+              "chunk": 0,
+              "quote": "All security incidents must be escalated to the Head of Information Security within 4 hours of detection.",
+              "topic": "incident_escalation",
+              "obligation": "Escalate all security incidents",
+              "recipient": "Head of Information Security",
+              "value": 4,
+              "unit": "hours",
+              "hours": 4
+            },
+            {
+              "chunk": 0,
+              "quote": "Incidents involving customer payment data must additionally be reported to the Payments Risk Committee within 2 hours.",
+              "topic": "incident_escalation",
+              "obligation": "Report incidents involving customer payment data",
+              "recipient": "Payments Risk Committee",
+              "value": 2,
+              "unit": "hours",
+              "hours": 2
+            },
+            {
+              "chunk": 0,
+              "quote": "A written incident report must be filed within 5 working days.",
+              "topic": "incident_escalation",
+              "obligation": "File a written incident report",
+              "recipient": null,
+              "value": 5,
+              "unit": "working days",
+              "hours": null
+            }
+          ],
+          "rejected": [],
+          "failed": null
+        },
+        {
+          "filename": "vendor_policy_v1.txt",
+          "chunks": 1,
+          "finish_reason": "STOP",
+          "tokens": {
+            "prompt": 497,
+            "reply": 95,
+            "thinking": 1195
+          },
+          "call_ms": 6785,
+          "accepted": [
+            {
+              "chunk": 0,
+              "quote": "All vendors processing personal data must complete a security assessment before contract signature.",
+              "topic": "vendor_assessment",
+              "obligation": "Complete a security assessment before contract signature",
+              "recipient": null,
+              "value": null,
+              "unit": null,
+              "hours": null
+            },
+            {
+              "chunk": 0,
+              "quote": "Vendor assessments must be renewed every 12 months.",
+              "topic": "vendor_assessment",
+              "obligation": "Renew vendor assessments",
+              "recipient": null,
+              "value": 12,
+              "unit": "months",
+              "hours": 8640
+            }
+          ],
+          "rejected": [],
+          "failed": null
+        }
+      ],
+      "scores": {
+        "precision": {
+          "right": 14,
+          "of": 14
+        },
+        "recall": {
+          "found": 13,
+          "of": 14
+        },
+        "topic_accuracy": {
+          "right": 13,
+          "of": 13
+        },
+        "hours_right": {
+          "right": 14,
+          "of": 14
+        },
+        "duplicates": 0,
+        "found": [
+          1,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15
+        ],
+        "verification": {
+          "accepted_and_right": 14,
+          "accepted_but_unmatched": 0,
+          "rejected_but_right": 0,
+          "rejected_and_unmatched": 0
+        },
+        "rejections_by_reason": {},
+        "unmatched_accepted": [],
+        "wrongly_rejected": [],
+        "rightly_rejected": [],
+        "without_number": [
+          {
+            "filename": "gdpr_ch3.txt",
+            "chunk": 2,
+            "quote": "1The controller shall provide information on action taken on a request under Articles 15 to 22 to the data subject without undue delay and in any event within one month of receipt of the request.",
+            "topic": "data_subject_request",
+            "obligation": "Provide information on action taken on a request",
+            "recipient": "the data subject",
+            "value": null,
+            "unit": null,
+            "hours": null
+          },
+          {
+            "filename": "gdpr_ch3.txt",
+            "chunk": 3,
+            "quote": "4. If the controller does not take action on the request of the data subject, the controller shall inform the data subject without delay and at the latest within one month of receipt of the request of the reasons for not taking action and on the possibility of lodging a complaint with a supervisory authority and seeking a judicial remedy.",
+            "topic": "data_subject_request",
+            "obligation": "Inform data subject of reasons for not taking action",
+            "recipient": "the data subject",
+            "value": null,
+            "unit": null,
+            "hours": null
+          },
+          {
+            "filename": "gdpr_ch3.txt",
+            "chunk": 12,
+            "quote": "1. The data subject shall have the right to obtain from the controller the erasure of personal data concerning him or her without undue delay and the controller shall have the obligation to erase personal data without undue delay where one of the following grounds applies:",
+            "topic": "data_subject_request",
+            "obligation": "Erase personal data",
+            "recipient": null,
+            "value": null,
+            "unit": null,
+            "hours": null
+          },
+          {
+            "filename": "gdpr_ch3.txt",
+            "chunk": 15,
+            "quote": "1In the case of a personal data breach, the controller shall without undue delay and, where feasible, not later than 72 hours after having become aware of it, notify the personal data breach to the supervisory authority competent in accordance with Article 55, unless the personal data breach is unlikely to result in a risk to the rights and freedoms of natural persons.",
+            "topic": "breach_notification",
+            "obligation": "Notify personal data breach to supervisory authority",
+            "recipient": "supervisory authority competent in accordance with Article 55",
+            "value": null,
+            "unit": null,
+            "hours": null
+          },
+          {
+            "filename": "gdpr_ch3.txt",
+            "chunk": 16,
+            "quote": "2. The processor shall notify the controller without undue delay after becoming aware of a personal data breach.",
+            "topic": "breach_notification",
+            "obligation": "Notify controller of personal data breach",
+            "recipient": "the controller",
+            "value": null,
+            "unit": null,
+            "hours": null
+          },
+          {
+            "filename": "gdpr_ch3.txt",
+            "chunk": 18,
+            "quote": "4. Where, and in so far as, it is not possible to provide the information at the same time, the information may be provided in phases without undue further delay.",
+            "topic": "breach_notification",
+            "obligation": "Provide breach information in phases",
+            "recipient": null,
+            "value": null,
+            "unit": null,
+            "hours": null
+          },
+          {
+            "filename": "vendor_policy_v1.txt",
+            "chunk": 0,
+            "quote": "All vendors processing personal data must complete a security assessment before contract signature.",
+            "topic": "vendor_assessment",
+            "obligation": "Complete a security assessment before contract signature",
+            "recipient": null,
+            "value": null,
+            "unit": null,
+            "hours": null
+          }
+        ],
+        "failed_documents": []
+      }
+    },
+    {
+      "run": 3,
+      "documents": [
+        {
+          "filename": "gdpr_ch3.txt",
+          "chunks": 20,
+          "finish_reason": "STOP",
+          "tokens": {
+            "prompt": 3201,
+            "reply": 1315,
+            "thinking": 4011
+          },
+          "call_ms": 22780,
+          "accepted": [
+            {
+              "chunk": 2,
+              "quote": "3. 1The controller shall provide information on action taken on a request under Articles 15 to 22 to the data subject without undue delay and in any event within one month of receipt of the request.",
+              "topic": "data_subject_request",
+              "obligation": "provide information on action taken on a request",
+              "recipient": "the data subject",
+              "value": null,
+              "unit": null,
+              "hours": null
+            },
+            {
+              "chunk": 2,
+              "quote": "3. 1The controller shall provide information on action taken on a request under Articles 15 to 22 to the data subject without undue delay and in any event within one month of receipt of the request.",
+              "topic": "data_subject_request",
+              "obligation": "provide information on action taken on a request",
+              "recipient": "the data subject",
+              "value": 1,
+              "unit": "month",
+              "hours": 720
+            },
+            {
+              "chunk": 2,
+              "quote": "3The controller shall inform the data subject of any such extension within one month of receipt of the request, together with the reasons for the delay.",
+              "topic": "data_subject_request",
+              "obligation": "inform the data subject of extension",
+              "recipient": "the data subject",
+              "value": 1,
+              "unit": "month",
+              "hours": 720
+            },
+            {
+              "chunk": 3,
+              "quote": "4. If the controller does not take action on the request of the data subject, the controller shall inform the data subject without delay and at the latest within one month of receipt of the request of the reasons for not taking action and on the possibility of lodging a complaint with a supervisory authority and seeking a judicial remedy.",
+              "topic": "data_subject_request",
+              "obligation": "inform the data subject of reasons for not taking action",
+              "recipient": "the data subject",
+              "value": null,
+              "unit": null,
+              "hours": null
+            },
+            {
+              "chunk": 3,
+              "quote": "4. If the controller does not take action on the request of the data subject, the controller shall inform the data subject without delay and at the latest within one month of receipt of the request of the reasons for not taking action and on the possibility of lodging a complaint with a supervisory authority and seeking a judicial remedy.",
+              "topic": "data_subject_request",
+              "obligation": "inform the data subject of reasons for not taking action",
+              "recipient": "the data subject",
+              "value": 1,
+              "unit": "month",
+              "hours": 720
+            },
+            {
+              "chunk": 12,
+              "quote": "1. The data subject shall have the right to obtain from the controller the erasure of personal data concerning him or her without undue delay and the controller shall have the obligation to erase personal data without undue delay where one of the following grounds applies:",
+              "topic": "data_subject_request",
+              "obligation": "erase personal data",
+              "recipient": null,
+              "value": null,
+              "unit": null,
+              "hours": null
+            },
+            {
+              "chunk": 15,
+              "quote": "1. 1In the case of a personal data breach, the controller shall without undue delay and, where feasible, not later than 72 hours after having become aware of it, notify the personal data breach to the supervisory authority competent in accordance with Article 55, unless the personal data breach is unlikely to result in a risk to the rights and freedoms of natural persons.",
+              "topic": "breach_notification",
+              "obligation": "notify the personal data breach",
+              "recipient": "the supervisory authority competent in accordance with Article 55",
+              "value": null,
+              "unit": null,
+              "hours": null
+            },
+            {
+              "chunk": 15,
+              "quote": "1. 1In the case of a personal data breach, the controller shall without undue delay and, where feasible, not later than 72 hours after having become aware of it, notify the personal data breach to the supervisory authority competent in accordance with Article 55, unless the personal data breach is unlikely to result in a risk to the rights and freedoms of natural persons.",
+              "topic": "breach_notification",
+              "obligation": "notify the personal data breach",
+              "recipient": "the supervisory authority competent in accordance with Article 55",
+              "value": 72,
+              "unit": "hours",
+              "hours": 72
+            },
+            {
+              "chunk": 15,
+              "quote": "2Where the notification to the supervisory authority is not made within 72 hours, it shall be accompanied by reasons for the delay.",
+              "topic": "breach_notification",
+              "obligation": "accompany late breach notification with reasons for delay",
+              "recipient": "the supervisory authority",
+              "value": 72,
+              "unit": "hours",
+              "hours": 72
+            },
+            {
+              "chunk": 16,
+              "quote": "2. The processor shall notify the controller without undue delay after becoming aware of a personal data breach.",
+              "topic": "breach_notification",
+              "obligation": "notify the controller of a personal data breach",
+              "recipient": "the controller",
+              "value": null,
+              "unit": null,
+              "hours": null
+            },
+            {
+              "chunk": 18,
+              "quote": "4. Where, and in so far as, it is not possible to provide the information at the same time, the information may be provided in phases without undue further delay.",
+              "topic": "breach_notification",
+              "obligation": "provide information in phases",
+              "recipient": null,
+              "value": null,
+              "unit": null,
+              "hours": null
+            }
+          ],
+          "rejected": [],
+          "failed": null
+        },
+        {
+          "filename": "retention_policy_v1.txt",
+          "chunks": 3,
+          "finish_reason": "STOP",
+          "tokens": {
+            "prompt": 592,
+            "reply": 291,
+            "thinking": 1911
+          },
+          "call_ms": 10588,
+          "accepted": [
+            {
+              "chunk": 0,
+              "quote": "Customer transaction records shall be retained for a period of three years from the date of the transaction, after which they must be securely deleted.",
+              "topic": "retention_period",
+              "obligation": "Retain customer transaction records for three years before secure deletion.",
+              "recipient": null,
+              "value": 3,
+              "unit": "years",
+              "hours": 26280
+            },
+            {
+              "chunk": 1,
+              "quote": "In the event of a personal data breach, the Data Protection Officer must be notified within 30 days of discovery.",
+              "topic": "breach_notification",
+              "obligation": "Notify the Data Protection Officer of a personal data breach.",
+              "recipient": "Data Protection Officer",
+              "value": 30,
+              "unit": "days",
+              "hours": 720
+            },
+            {
+              "chunk": 2,
+              "quote": "Requests from data subjects for access to their personal data will be processed within 60 days of receipt.",
+              "topic": "data_subject_request",
+              "obligation": "Process access requests from data subjects.",
+              "recipient": null,
+              "value": 60,
+              "unit": "days",
+              "hours": 1440
+            }
+          ],
+          "rejected": [],
+          "failed": null
+        },
+        {
+          "filename": "draft_ai_policy.txt",
+          "chunks": 3,
+          "finish_reason": "STOP",
+          "tokens": {
+            "prompt": 583,
+            "reply": 120,
+            "thinking": 1433
+          },
+          "call_ms": 7304,
+          "accepted": [
+            {
+              "chunk": 1,
+              "quote": "Requests relating to automated decision-making must be answered within 14 days of receipt.",
+              "topic": "data_subject_request",
+              "obligation": "Answer requests relating to automated decision-making",
+              "recipient": null,
+              "value": 14,
+              "unit": "days",
+              "hours": 336
+            },
+            {
+              "chunk": 2,
+              "quote": "Any breach involving an AI system must be reported to the supervisory authority within 24 hours of discovery.",
+              "topic": "breach_notification",
+              "obligation": "Report any breach involving an AI system",
+              "recipient": "the supervisory authority",
+              "value": 24,
+              "unit": "hours",
+              "hours": 24
+            }
+          ],
+          "rejected": [],
+          "failed": null
+        },
+        {
+          "filename": "security_policy_v1.txt",
+          "chunks": 1,
+          "finish_reason": "STOP",
+          "tokens": {
+            "prompt": 512,
+            "reply": 171,
+            "thinking": 1240
+          },
+          "call_ms": 6487,
+          "accepted": [
+            {
+              "chunk": 0,
+              "quote": "All security incidents must be escalated to the Head of Information Security within 4 hours of detection.",
+              "topic": "incident_escalation",
+              "obligation": "escalate all security incidents to Head of Information Security",
+              "recipient": "Head of Information Security",
+              "value": 4,
+              "unit": "hours",
+              "hours": 4
+            },
+            {
+              "chunk": 0,
+              "quote": "Incidents involving customer payment data must additionally be reported to the Payments Risk Committee within 2 hours.",
+              "topic": "incident_escalation",
+              "obligation": "report payment data incidents to Payments Risk Committee",
+              "recipient": "Payments Risk Committee",
+              "value": 2,
+              "unit": "hours",
+              "hours": 2
+            },
+            {
+              "chunk": 0,
+              "quote": "A written incident report must be filed within 5 working days.",
+              "topic": "incident_escalation",
+              "obligation": "file a written incident report",
+              "recipient": null,
+              "value": 5,
+              "unit": "working days",
+              "hours": null
+            }
+          ],
+          "rejected": [],
+          "failed": null
+        },
+        {
+          "filename": "vendor_policy_v1.txt",
+          "chunks": 1,
+          "finish_reason": "STOP",
+          "tokens": {
+            "prompt": 497,
+            "reply": 95,
+            "thinking": 838
+          },
+          "call_ms": 4847,
+          "accepted": [
+            {
+              "chunk": 0,
+              "quote": "All vendors processing personal data must complete a security assessment before contract signature.",
+              "topic": "vendor_assessment",
+              "obligation": "Complete a security assessment before contract signature",
+              "recipient": null,
+              "value": null,
+              "unit": null,
+              "hours": null
+            },
+            {
+              "chunk": 0,
+              "quote": "Vendor assessments must be renewed every 12 months.",
+              "topic": "vendor_assessment",
+              "obligation": "Renew vendor assessments",
+              "recipient": null,
+              "value": 12,
+              "unit": "months",
+              "hours": 8640
+            }
+          ],
+          "rejected": [],
+          "failed": null
+        }
+      ],
+      "scores": {
+        "precision": {
+          "right": 14,
+          "of": 14
+        },
+        "recall": {
+          "found": 13,
+          "of": 14
+        },
+        "topic_accuracy": {
+          "right": 13,
+          "of": 13
+        },
+        "hours_right": {
+          "right": 14,
+          "of": 14
+        },
+        "duplicates": 0,
+        "found": [
+          1,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15
+        ],
+        "verification": {
+          "accepted_and_right": 14,
+          "accepted_but_unmatched": 0,
+          "rejected_but_right": 0,
+          "rejected_and_unmatched": 0
+        },
+        "rejections_by_reason": {},
+        "unmatched_accepted": [],
+        "wrongly_rejected": [],
+        "rightly_rejected": [],
+        "without_number": [
+          {
+            "filename": "gdpr_ch3.txt",
+            "chunk": 2,
+            "quote": "3. 1The controller shall provide information on action taken on a request under Articles 15 to 22 to the data subject without undue delay and in any event within one month of receipt of the request.",
+            "topic": "data_subject_request",
+            "obligation": "provide information on action taken on a request",
+            "recipient": "the data subject",
+            "value": null,
+            "unit": null,
+            "hours": null
+          },
+          {
+            "filename": "gdpr_ch3.txt",
+            "chunk": 3,
+            "quote": "4. If the controller does not take action on the request of the data subject, the controller shall inform the data subject without delay and at the latest within one month of receipt of the request of the reasons for not taking action and on the possibility of lodging a complaint with a supervisory authority and seeking a judicial remedy.",
+            "topic": "data_subject_request",
+            "obligation": "inform the data subject of reasons for not taking action",
+            "recipient": "the data subject",
+            "value": null,
+            "unit": null,
+            "hours": null
+          },
+          {
+            "filename": "gdpr_ch3.txt",
+            "chunk": 12,
+            "quote": "1. The data subject shall have the right to obtain from the controller the erasure of personal data concerning him or her without undue delay and the controller shall have the obligation to erase personal data without undue delay where one of the following grounds applies:",
+            "topic": "data_subject_request",
+            "obligation": "erase personal data",
+            "recipient": null,
+            "value": null,
+            "unit": null,
+            "hours": null
+          },
+          {
+            "filename": "gdpr_ch3.txt",
+            "chunk": 15,
+            "quote": "1. 1In the case of a personal data breach, the controller shall without undue delay and, where feasible, not later than 72 hours after having become aware of it, notify the personal data breach to the supervisory authority competent in accordance with Article 55, unless the personal data breach is unlikely to result in a risk to the rights and freedoms of natural persons.",
+            "topic": "breach_notification",
+            "obligation": "notify the personal data breach",
+            "recipient": "the supervisory authority competent in accordance with Article 55",
+            "value": null,
+            "unit": null,
+            "hours": null
+          },
+          {
+            "filename": "gdpr_ch3.txt",
+            "chunk": 16,
+            "quote": "2. The processor shall notify the controller without undue delay after becoming aware of a personal data breach.",
+            "topic": "breach_notification",
+            "obligation": "notify the controller of a personal data breach",
+            "recipient": "the controller",
+            "value": null,
+            "unit": null,
+            "hours": null
+          },
+          {
+            "filename": "gdpr_ch3.txt",
+            "chunk": 18,
+            "quote": "4. Where, and in so far as, it is not possible to provide the information at the same time, the information may be provided in phases without undue further delay.",
+            "topic": "breach_notification",
+            "obligation": "provide information in phases",
+            "recipient": null,
+            "value": null,
+            "unit": null,
+            "hours": null
+          },
+          {
+            "filename": "vendor_policy_v1.txt",
+            "chunk": 0,
+            "quote": "All vendors processing personal data must complete a security assessment before contract signature.",
+            "topic": "vendor_assessment",
+            "obligation": "Complete a security assessment before contract signature",
+            "recipient": null,
+            "value": null,
+            "unit": null,
+            "hours": null
+          }
+        ],
+        "failed_documents": []
+      }
+    }
+  ],
+  "label_found_in_runs": {
+    "1": 3,
+    "2": 0,
+    "3": 3,
+    "4": 3,
+    "5": 3,
+    "6": 3,
+    "7": 3,
+    "8": 3,
+    "9": 3,
+    "10": 3,
+    "11": 3,
+    "12": 3,
+    "13": 3,
+    "14": 3,
+    "15": 3
+  },
+  "model_calls": 15,
+  "cache_hits": 0
+}

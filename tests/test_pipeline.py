@@ -9,7 +9,8 @@ from google.genai import errors
 from sqlalchemy.exc import OperationalError
 
 import pipeline
-from fakes import FakeCollection, fake_gemini, reply_with
+from extract import EXTRACTOR_VERSION
+from fakes import FakeCollection, fake_gemini, reply_with, reply_with_claims
 from govern import RELEVANCE_CUTOFF
 from retrieve import EMBEDDING_MODEL, content_hash, make_chunk_id, new_index
 
@@ -447,3 +448,139 @@ def test_the_stored_rows_carry_the_same_ids_as_the_index():
     assert [row["chunk_id"] for row in rows] == IDS
     assert rows[1] == {"chunk_id": IDS[1], "chunk_index": 1, "content_hash": content_hash(TEXTS[1]),
                        "chunk_text": TEXTS[1], "embedding": [0.25], "embedding_model": EMBEDDING_MODEL}
+
+
+# extract_and_store (P2.2): the extraction at upload and in extract_all.py, with the database calls replaced.
+
+POLICY = ["Retention Policy | Section 2. Breach Notification\nThe Data Protection Officer must be notified within "
+          "30 days of discovery."]
+KEPT = {"chunk": 0, "quote": "The Data Protection Officer must be notified within 30 days of discovery",
+        "topic": "breach_notification", "obligation": "Notify the DPO of a breach",
+        "recipient": "The Data Protection Officer", "value": 30, "unit": "days"}
+INVENTED = {**KEPT, "quote": "the DPO must be told at once", "value": None, "unit": None, "recipient": None}
+
+
+class Extractions:
+    """Stands in for save_obligations and mark_extraction_failed: records each call; `save_fails` makes it raise."""
+
+    def __init__(self):
+        self.saved = []
+        self.failed = []
+        self.save_fails = False
+
+    def save_obligations(self, document_id: int, rows: list[dict], version: str) -> bool:
+        if self.save_fails:
+            raise RuntimeError("a bug in the save")
+        self.saved.append((document_id, rows, version))
+        return True
+
+    def mark_extraction_failed(self, document_id: int) -> None:
+        self.failed.append(document_id)
+
+
+@pytest.fixture
+def extractions(monkeypatch) -> Extractions:
+    store = Extractions()
+    monkeypatch.setattr(pipeline, "save_obligations", store.save_obligations)
+    monkeypatch.setattr(pipeline, "mark_extraction_failed", store.mark_extraction_failed)
+    return store
+
+
+def test_an_extraction_stores_only_the_claims_that_pass_with_their_chunks_id_and_hash(extractions):
+    client = fake_gemini(lambda request: reply_with_claims([KEPT, INVENTED]))
+    result = pipeline.extract_and_store(client, 41, "policy.txt", POLICY)
+    assert result == {"status": "done", "accepted": 1, "rejected": 1}
+    [(document_id, rows, version)] = extractions.saved
+    assert (document_id, version) == (41, EXTRACTOR_VERSION)
+    assert rows == [{"chunk_id": make_chunk_id("policy.txt", 0, POLICY[0]), "chunk_hash": content_hash(POLICY[0]),
+                     "topic": "breach_notification", "obligation": "Notify the DPO of a breach",
+                     "recipient": "The Data Protection Officer", "value": 30, "unit": "days", "hours": 720,
+                     "quote": KEPT["quote"]}]
+    assert extractions.failed == []
+
+
+def test_a_document_without_obligations_is_still_marked_extracted(extractions):
+    result = pipeline.extract_and_store(fake_gemini(lambda request: reply_with_claims([])), 41, "policy.txt", POLICY)
+    assert result == {"status": "done", "accepted": 0, "rejected": 0}
+    assert extractions.saved == [(41, [], EXTRACTOR_VERSION)]
+
+
+def not_json(request: httpx.Request) -> httpx.Response:
+    return reply_with("Here are the obligations: …")
+
+
+def cut_off(request: httpx.Request) -> httpx.Response:
+    return reply_with_claims([KEPT], finish_reason="MAX_TOKENS")
+
+
+def bad_key(request: httpx.Request) -> httpx.Response:
+    return httpx.Response(400, json={"error": {"code": 400, "message": "API key not valid",
+                                               "status": "INVALID_ARGUMENT"}})
+
+
+@pytest.mark.parametrize("respond", [times_out, cannot_connect, overloaded, not_json, cut_off, bad_key])
+def test_a_failed_extraction_is_recorded_as_failed_and_never_raises(extractions, respond):
+    result = pipeline.extract_and_store(fake_gemini(respond), 41, "policy.txt", POLICY)
+    assert result == {"status": "failed", "accepted": 0, "rejected": 0}
+    assert extractions.failed == [41]
+    assert extractions.saved == []
+
+
+def test_a_failure_to_store_is_a_failed_extraction_with_its_traceback_logged(extractions, caplog):
+    extractions.save_fails = True
+    result = pipeline.extract_and_store(fake_gemini(lambda request: reply_with_claims([KEPT])), 41, "policy.txt",
+                                        POLICY)
+    assert result["status"] == "failed"
+    assert extractions.failed == [41]
+    assert "RuntimeError: a bug in the save" in caplog.text
+
+
+def test_if_recording_the_failure_fails_too_that_is_logged_and_still_nothing_raises(extractions, monkeypatch, caplog):
+    def database_down(document_id: int) -> None:
+        raise OperationalError("UPDATE documents …", {}, Exception("connection refused"))
+
+    monkeypatch.setattr(pipeline, "mark_extraction_failed", database_down)
+    result = pipeline.extract_and_store(fake_gemini(overloaded), 41, "policy.txt", POLICY)
+    assert result["status"] == "failed"
+    assert "stays unextracted" in caplog.text
+
+
+def test_a_busy_model_is_retried_after_each_wait_and_nothing_else_is(extractions, monkeypatch):
+    waits = []
+    monkeypatch.setattr(pipeline.time, "sleep", waits.append)
+    replies = [overloaded, overloaded, lambda request: reply_with_claims([KEPT])]
+    client = fake_gemini(lambda request: replies.pop(0)(request))
+    assert pipeline.extract_and_store(client, 41, "policy.txt", POLICY, retry_waits=[15, 30])["status"] == "done"
+    assert waits == [15, 30]
+
+    calls = []
+
+    def rejected(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return bad_key(request)
+
+    client = fake_gemini(rejected)
+    assert pipeline.extract_and_store(client, 41, "policy.txt", POLICY, retry_waits=[15, 30])["status"] == "failed"
+    assert len(calls) == 1  # a rejected request is a fault to fix: waiting wouldn't help
+
+
+def test_an_upload_tries_once_and_gives_up_on_a_busy_model(extractions, monkeypatch):
+    calls = []
+
+    def busy(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return overloaded(request)
+
+    monkeypatch.setattr(pipeline.time, "sleep", lambda seconds: pytest.fail("an upload must not wait"))
+    assert pipeline.extract_and_store(fake_gemini(busy), 41, "policy.txt", POLICY)["status"] == "failed"
+    assert len(calls) == 1
+
+
+def test_the_extraction_log_gives_each_rejections_reason_and_the_counts_but_never_a_quote(extractions, caplog):
+    with caplog.at_level(logging.INFO, logger="pipeline"):
+        pipeline.extract_and_store(fake_gemini(lambda request: reply_with_claims([KEPT, INVENTED])), 41, "policy.txt",
+                                   POLICY)
+    assert "rejected a claim: quote not in its chunk (chunk 0, topic 'breach_notification'" in caplog.text
+    assert ("extracted 'policy.txt': 1 obligations kept, 1 rejected {'quote not in its chunk': 1}" in caplog.text)
+    assert "tokens {'prompt': 100, 'reply': 20, 'thinking': 30}; finish reason STOP" in caplog.text
+    assert KEPT["quote"] not in caplog.text and INVENTED["quote"] not in caplog.text

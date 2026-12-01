@@ -1,16 +1,20 @@
-"""The question-answering pipeline, shared by the API and the evaluation."""
+"""The question-answering pipeline, shared by the API and the evaluation; and from P2.2, storing a document's
+extracted obligations, shared by /upload and extract_all.py."""
 import logging
 import time
-from collections.abc import Callable
+from collections import Counter
+from collections.abc import Callable, Sequence
 from datetime import date
 
 import httpx
 from chromadb import Collection
 from google import genai
-from google.genai import errors
+from google.genai import errors, types
 from sqlalchemy.exc import SQLAlchemyError
 
-from db import log_query_db, read_governance, read_stored_vectors
+from db import log_query_db, mark_extraction_failed, read_governance, read_stored_vectors, save_obligations
+from extract import (EXTRACTOR_VERSION, ExtractionFailed, call_extractor, claims_from_reply, read_reply,
+                     token_counts, verify_claims)
 from generate import generate_answer
 from govern import NO_RELEVANT_SOURCE, RELEVANCE_CUTOFF, classify, is_refusal, source_warnings
 from ingest import chunk_document
@@ -41,10 +45,15 @@ def ms_since(start: float) -> int:
     return round((time.perf_counter() - start) * 1000)
 
 
-def call_model(generate: GenerateFunction, client: genai.Client, question: str, chunk_texts: list[str]) -> str:
-    """The model's reply. Its outages become ModelUnavailable; anything else, a bug included, propagates as it is."""
+def call_model[T](call: Callable[..., T], *args) -> T:
+    """The model's reply: call(*args). Its outages become ModelUnavailable; anything else, a bug included, propagates
+    as it is.
+
+    answer_question passes generate_answer and its arguments; from P2.2, extract_and_store passes extract.call_extractor.
+    T stands for whatever the call returns: an answer's text, or an extraction's whole response.
+    """
     try:
-        return generate(client, question, chunk_texts)
+        return call(*args)
     except errors.APIError as e:
         if e.code in MODEL_UNAVAILABLE_CODES:
             raise ModelUnavailable(f"the model returned HTTP {e.code}") from e
@@ -74,6 +83,77 @@ def chunk_rows(filename: str, chunks: list[str], embeddings: list[list[float]]) 
              "content_hash": content_hash(chunk), "chunk_text": chunk, "embedding": embedding,
              "embedding_model": EMBEDDING_MODEL}
             for index, (chunk, embedding) in enumerate(zip(chunks, embeddings))]
+
+
+def obligation_rows(filename: str, chunks: list[str], accepted: list[dict]) -> list[dict]:
+    """The obligations rows for one document's accepted claims (P2.2): each claim's own fields and hours, and the id
+    and hash of the chunk its number names. The model never writes an id or a hash."""
+    return [{"chunk_id": make_chunk_id(filename, claim["chunk"], chunks[claim["chunk"]]),
+             "chunk_hash": content_hash(chunks[claim["chunk"]]), "topic": claim["topic"],
+             "obligation": claim["obligation"], "recipient": claim["recipient"], "value": claim["value"],
+             "unit": claim["unit"], "hours": claim["hours"], "quote": claim["quote"]}
+            for claim in accepted]
+
+
+def call_extractor_with_retry(client: genai.Client, chunks: list[str],
+                              retry_waits: Sequence[int]) -> types.GenerateContentResponse:
+    """extract.call_extractor through call_model, waiting retry_waits[i] seconds after the i-th ModelUnavailable.
+
+    If the last attempt fails too, its ModelUnavailable propagates.
+    """
+    for wait in retry_waits:
+        try:
+            return call_model(call_extractor, client, chunks)
+        except ModelUnavailable as e:
+            logger.warning(f"extraction: {e}; trying again in {wait} s")
+            time.sleep(wait)
+    return call_model(call_extractor, client, chunks)
+
+
+def extraction_failed(document_id: int, filename: str) -> dict:
+    """Record that a document's extraction failed, so extract_all.py tries it again; the result to report."""
+    try:
+        mark_extraction_failed(document_id)
+    except Exception:
+        logger.exception(f"recording that extracting {filename!r} failed also failed: it stays unextracted, which "
+                         "extract_all.py picks up too")
+    return {"status": "failed", "accepted": 0, "rejected": 0}
+
+
+def extract_and_store(client: genai.Client, document_id: int, filename: str, chunks: list[str],
+                      retry_waits: Sequence[int] = ()) -> dict:
+    """Extract one document's obligations, check them, and store those that pass: {"status", "accepted", "rejected"}.
+
+    From P2.2, for /upload, which tries once because a visitor is waiting, and extract_all.py, which waits for a busy
+    model (retry_waits). Never raises: a failure is logged and recorded as "failed", for extract_all.py, so an upload
+    can't fail because of its extraction. A rejected claim is logged with its reason, never its quote: an uploaded
+    document may hold personal data.
+    """
+    started = time.perf_counter()
+    try:
+        response = call_extractor_with_retry(client, chunks, retry_waits)
+        text, finish_reason = read_reply(response)
+        accepted, rejected = verify_claims(claims_from_reply(text, finish_reason), chunks)
+        stored = save_obligations(document_id, obligation_rows(filename, chunks, accepted), EXTRACTOR_VERSION)
+    except (ModelUnavailable, ExtractionFailed) as e:
+        # Expected: the model was busy or out of reach, or its reply couldn't be used. No traceback needed.
+        logger.warning(f"extracting the obligations of {filename!r} failed: {e}")
+        return extraction_failed(document_id, filename)
+    except Exception:
+        # Anything else, a bug or the database: the traceback goes to the log
+        logger.exception(f"extracting the obligations of {filename!r} failed")
+        return extraction_failed(document_id, filename)
+    for rejection in rejected:
+        item = rejection["claim"] if isinstance(rejection["claim"], dict) else {}
+        logger.info(f"extraction of {filename!r} rejected a claim: {rejection['reason']} (chunk {item.get('chunk')!r}, "
+                    f"topic {item.get('topic')!r}, value {item.get('value')!r}, unit {item.get('unit')!r})")
+    if not stored:
+        logger.info(f"{filename!r} was already extracted by extractor {EXTRACTOR_VERSION}, by another run: "
+                    "this run's obligations weren't stored")
+    reasons = dict(Counter(rejection["reason"] for rejection in rejected))
+    logger.info(f"extracted {filename!r}: {len(accepted)} obligations kept, {len(rejected)} rejected {reasons} in "
+                f"{time.perf_counter() - started:.1f} s; tokens {token_counts(response)}; finish reason {finish_reason}")
+    return {"status": "done", "accepted": len(accepted), "rejected": len(rejected)}
 
 
 def index_document(collection: Collection, filename: str, chunks: list[str], embeddings: list[list[float]]) -> None:

@@ -1,0 +1,179 @@
+{
+  "date": "2026-12-01",
+  "label": "p2.2",
+  "model": "gemini-3.6-flash",
+  "extractor_version": "1",
+  "prompt_template_sha256": "9b4e37b98327f6d4ab94101b342f38fdfb57e1cf84d662b701064480f47bab27",
+  "labels_sha256": "dc600a85479c974f4c97446b7f4ebec58f3fcc264689d90d6128f4cc12af5a4d",
+  "config": {
+    "response_mime_type": "application/json",
+    "automatic_function_calling": {
+      "disable": true
+    }
+  },
+  "git": {
+    "commit": "0639a84",
+    "uncommitted_changes": true
+  },
+  "documents": [
+    {
+      "filename": "edps_breaches_factsheet.pdf",
+      "chunks": 7,
+      "finish_reason": "STOP",
+      "tokens": {
+        "prompt": 1778,
+        "reply": 547,
+        "thinking": 5180
+      },
+      "call_ms": 24399,
+      "accepted": [
+        {
+          "chunk": 1,
+          "quote": "Handle the data breach immediately to mitigate any immediate risks for individuals’ personal data.",
+          "topic": "other",
+          "obligation": "Handle data breach immediately to mitigate immediate risks",
+          "recipient": null,
+          "value": null,
+          "unit": null,
+          "hours": null
+        },
+        {
+          "chunk": 1,
+          "quote": "If you are a processor, you must immediately notify the controller of your organisation or EU institution.",
+          "topic": "incident_escalation",
+          "obligation": "Notify the controller of your organisation or EU institution immediately",
+          "recipient": "controller of your organisation or EU institution",
+          "value": null,
+          "unit": null,
+          "hours": null
+        },
+        {
+          "chunk": 1,
+          "quote": "As an EU institution, office, body or agency (EUI), you are obliged to notify the European Data Protection Supervisor without undue delay and, where feasible, no later than 72 hours after the breach.",
+          "topic": "breach_notification",
+          "obligation": "Notify the European Data Protection Supervisor without undue delay",
+          "recipient": "European Data Protection Supervisor",
+          "value": null,
+          "unit": null,
+          "hours": null
+        },
+        {
+          "chunk": 1,
+          "quote": "As an EU institution, office, body or agency (EUI), you are obliged to notify the European Data Protection Supervisor without undue delay and, where feasible, no later than 72 hours after the breach.",
+          "topic": "breach_notification",
+          "obligation": "Notify the European Data Protection Supervisor no later than 72 hours",
+          "recipient": "European Data Protection Supervisor",
+          "value": 72,
+          "unit": "hours",
+          "hours": 72
+        },
+        {
+          "chunk": 5,
+          "quote": "All EUIs need to notify the EDPS in case of a personal data breach by: • using the specific web form where communication is encrypted; • notifying as soon as possible and no later than 72 hours (if feasible) after the detection of the breach.",
+          "topic": "breach_notification",
+          "obligation": "Notify the EDPS as soon as possible",
+          "recipient": "EDPS",
+          "value": null,
+          "unit": null,
+          "hours": null
+        },
+        {
+          "chunk": 5,
+          "quote": "All EUIs need to notify the EDPS in case of a personal data breach by: • using the specific web form where communication is encrypted; • notifying as soon as possible and no later than 72 hours (if feasible) after the detection of the breach.",
+          "topic": "breach_notification",
+          "obligation": "Notify the EDPS no later than 72 hours",
+          "recipient": "EDPS",
+          "value": 72,
+          "unit": "hours",
+          "hours": 72
+        },
+        {
+          "chunk": 5,
+          "quote": "This means sending an initial notification and an initial assessment of the risk, then, as soon as possible, send any follow-up information to supplement your first notification breach.",
+          "topic": "breach_notification",
+          "obligation": "Send follow-up information as soon as possible",
+          "recipient": null,
+          "value": null,
+          "unit": null,
+          "hours": null
+        }
+      ],
+      "rejected": [],
+      "failed": null
+    },
+    {
+      "filename": "apple_privacy_policy.pdf",
+      "chunks": 38,
+      "finish_reason": "STOP",
+      "tokens": {
+        "prompt": 6843,
+        "reply": 391,
+        "thinking": 2485
+      },
+      "call_ms": 12560,
+      "accepted": [
+        {
+          "chunk": 19,
+          "quote": "If you cancel all of your subscriptions from a particular developer or publisher, the Subscriber ID will reset after 180 days if you do not resubscribe.",
+          "topic": "retention_period",
+          "obligation": "Reset Subscriber ID after subscription cancellation",
+          "recipient": null,
+          "value": 180,
+          "unit": "days",
+          "hours": 4320
+        },
+        {
+          "chunk": 22,
+          "quote": "If we learn that a childʼs personal data was collected without appropriate authorization, it will be deleted as soon as possible.",
+          "topic": "retention_period",
+          "obligation": "Delete unauthorized child personal data",
+          "recipient": null,
+          "value": null,
+          "unit": null,
+          "hours": null
+        },
+        {
+          "chunk": 34,
+          "quote": "In most cases, all substantive contacts receive a response within seven days.",
+          "topic": "data_subject_request",
+          "obligation": "Respond to substantive privacy contacts",
+          "recipient": null,
+          "value": 7,
+          "unit": "days",
+          "hours": 168
+        }
+      ],
+      "rejected": [
+        {
+          "claim": {
+            "chunk": 35,
+            "quote": "When there is a material change to this Privacy Policy, weʼll post a notice on this website at least a week in advance of doing so and contact you directly about the change if we have your data on file.",
+            "topic": "other",
+            "obligation": "Notice users of material privacy policy changes in advance",
+            "recipient": "you",
+            "value": 1,
+            "unit": "week"
+          },
+          "reason": "number not in the quote"
+        }
+      ],
+      "failed": null
+    },
+    {
+      "filename": "bert_two_column.pdf",
+      "chunks": 71,
+      "finish_reason": "STOP",
+      "tokens": {
+        "prompt": 18065,
+        "reply": 1,
+        "thinking": 273
+      },
+      "call_ms": 3054,
+      "accepted": [],
+      "rejected": [],
+      "failed": null
+    }
+  ],
+  "model_calls": 3,
+  "cache_hits": 0
+}

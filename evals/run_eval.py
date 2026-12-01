@@ -8,7 +8,6 @@ import argparse
 import json
 import os
 import statistics
-import subprocess
 import time
 from datetime import date
 from pathlib import Path
@@ -18,7 +17,7 @@ from google.genai import errors
 
 from evals.eval_db import use_eval_database
 from evals.questions_v2 import QUESTIONS
-from evals.scoring import METRICS, cache_key, score_question, sha256_text, summarise
+from evals.scoring import METRICS, cache_key, git_state, score_question, sha256_text, summarise
 from generate import GENERATION_CONFIG, MODEL, PROMPT_TEMPLATE, generate_answer, new_client
 from govern import RELEVANCE_CUTOFF
 from retrieve import new_index, search
@@ -142,14 +141,6 @@ def print_table(summary: dict) -> None:
             cell = counts[metric]
             cells += (f"{cell['correct']}/{cell['n']}" if cell["n"] else "-").rjust(10)
         print(f"{name:<24}{counts['questions']:>4}{cells}{counts['failed']:>8}")
-
-
-def git_state() -> dict:
-    """The commit the run used, and whether the working tree had uncommitted changes."""
-    commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"],
-                            capture_output=True, text=True).stdout.strip()
-    status = subprocess.run(["git", "status", "--porcelain"], capture_output=True, text=True).stdout
-    return {"commit": commit, "uncommitted_changes": bool(status.strip())}
 
 
 def corpus_sha256(collection) -> str:

@@ -29,7 +29,7 @@ os.environ["DATABASE_URL"] = TEST_DATABASE_URL or "postgresql://no-test-database
 import db  # noqa: E402  (only now: it reads DATABASE_URL when it is imported)
 
 ALEMBIC_INI = Path(__file__).parent.parent / "alembic.ini"
-TABLES = ["documents", "document_chunks", "audit_log", "governance_events"]
+TABLES = ["documents", "document_chunks", "audit_log", "governance_events", "obligations"]
 
 
 @pytest.fixture(scope="session")

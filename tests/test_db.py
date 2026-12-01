@@ -299,3 +299,92 @@ def test_the_audit_log_reads_back_newest_first_in_utc_with_no_distance_when_noth
 
 def test_the_test_database_is_reachable(database):
     assert db.database_reachable()
+
+
+# From P2.2: each document's extracted obligations, and its extraction status.
+
+def obligation(**fields) -> dict:
+    """An obligations row for store()'s second chunk, as pipeline.obligation_rows builds it, with any field replaced."""
+    return {"chunk_id": make_chunk_id("policy.txt", 1, TEXTS[1]), "chunk_hash": content_hash(TEXTS[1]),
+            "topic": "breach_notification", "obligation": "Report a breach", "recipient": None, "value": 72,
+            "unit": "hours", "hours": 72, "quote": "Report within 72 hours.", **fields}
+
+
+def extraction_state(database) -> tuple:
+    """The one document's extraction status and extractor version, as Postgres holds them."""
+    return tuple(database.execute(text("SELECT extraction_status, extractor_version FROM documents")).one())
+
+
+def test_a_documents_obligations_and_its_done_status_are_stored_together(database):
+    document_id = store()
+    assert extraction_state(database) == (None, None)  # never extracted
+    assert db.save_obligations(document_id, [obligation()], "1") is True
+    assert extraction_state(database) == ("done", "1")
+    listing = db.read_obligations("policy.txt", "1")
+    assert (listing["filename"], listing["extraction_status"], listing["extractor_version"], listing["count"]) == (
+        "policy.txt", "done", "1", 1)
+    assert listing["obligations"] == [{key: value for key, value in obligation().items() if key != "chunk_hash"}]
+
+
+def test_a_document_without_obligations_is_marked_done_so_it_isnt_extracted_again(database):
+    document_id = store()
+    db.save_obligations(document_id, [], "1")
+    assert db.read_documents_to_extract("1") == []
+    assert db.read_obligations("policy.txt", "1")["count"] == 0
+
+
+def test_a_second_extraction_by_the_same_version_stores_nothing(database):
+    document_id = store()
+    db.save_obligations(document_id, [obligation()], "1")
+    # As when an upload's extraction and extract_all.py's both finish: the second finds it done and adds nothing
+    assert db.save_obligations(document_id, [obligation(), obligation(value=24, hours=24)], "1") is False
+    assert db.read_obligations("policy.txt", "1")["count"] == 1
+
+
+def test_a_documents_obligations_and_its_status_are_one_transaction(database):
+    document_id = store()
+    with pytest.raises(IntegrityError):  # an obligation without a quote can't be stored (NOT NULL)...
+        db.save_obligations(document_id, [obligation(quote=None)], "1")
+    assert extraction_state(database) == (None, None)  # ...so the document isn't marked done either
+    assert db.read_obligations("policy.txt", "1")["count"] == 0
+
+
+def test_a_failed_extraction_is_recorded_but_never_overwrites_a_success(database):
+    first, second = store("first.txt"), store("second.txt")
+    db.mark_extraction_failed(first)
+    db.save_obligations(second, [], "1")
+    db.mark_extraction_failed(second)  # an upload's attempt failing after extract_all.py's succeeded
+    statuses = dict(database.execute(text("SELECT filename, extraction_status FROM documents")).all())
+    assert statuses == {"first.txt": "failed", "second.txt": "done"}
+
+
+def test_the_documents_to_extract_are_the_active_ones_with_text_not_done_by_this_version(database):
+    ids = {name: store(name) for name in ["never.txt", "failed.txt", "old.txt", "done.txt", "retired.txt",
+                                          "no text.txt"]}
+    db.mark_extraction_failed(ids["failed.txt"])
+    db.save_obligations(ids["old.txt"], [], "0")  # done by an older extractor version
+    db.save_obligations(ids["done.txt"], [], "1")
+    db.retire_document("retired.txt", actor="raj")
+    database.execute(text("UPDATE documents SET content = NULL WHERE filename = 'no text.txt'"))
+    to_extract = db.read_documents_to_extract("1")
+    assert [d["filename"] for d in to_extract] == ["never.txt", "failed.txt", "old.txt"]
+    assert to_extract[0] == {"id": ids["never.txt"], "filename": "never.txt", "content": "\n".join(TEXTS)}
+
+
+def test_postgres_refuses_an_extraction_status_that_isnt_one_of_the_two(database):
+    store()
+    with pytest.raises(IntegrityError, match="ck_documents_extraction_status"):
+        with database.begin_nested():  # a savepoint: the refused statement is undone back to here
+            database.execute(text("UPDATE documents SET extraction_status = 'pending'"))
+    assert extraction_state(database) == (None, None)
+
+
+def test_obligations_are_read_by_extractor_version_and_leave_with_their_document(database):
+    document_id = store()
+    db.save_obligations(document_id, [obligation(value=24, hours=24, quote="Report within 24 hours.")], "0")
+    db.save_obligations(document_id, [obligation()], "1")  # a new version extracts it again; the old rows stay
+    assert [o["value"] for o in db.read_obligations("policy.txt", "1")["obligations"]] == [72]
+    assert [o["value"] for o in db.read_obligations("policy.txt", "0")["obligations"]] == [24]
+    assert db.read_obligations("nothing.txt", "1") is None
+    db.delete_document(document_id)  # the clean-up after a failed upload
+    assert database.execute(text("SELECT count(*) FROM obligations")).scalar() == 0

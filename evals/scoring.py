@@ -1,12 +1,21 @@
-"""Pure scoring functions for the evaluation: no database, no network."""
+"""Scoring functions for the evaluation, and what a run records about itself: no database, no network."""
 import hashlib
 import json
+import subprocess
 
 METRICS = ["refusal", "facts", "tier", "sources"]
 
 
 def sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def git_state() -> dict:
+    """The commit the run used, and whether the working tree had uncommitted changes."""
+    commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"],
+                            capture_output=True, text=True).stdout.strip()
+    status = subprocess.run(["git", "status", "--porcelain"], capture_output=True, text=True).stdout
+    return {"commit": commit, "uncommitted_changes": bool(status.strip())}
 
 
 def cache_key(question: str, chunk_ids: list[str], chunk_texts: list[str],

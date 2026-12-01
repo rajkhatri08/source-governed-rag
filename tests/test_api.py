@@ -2,6 +2,7 @@ import logging
 import os
 from urllib.parse import quote
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text
@@ -12,7 +13,9 @@ import api
 import db
 import pipeline
 from db import DuplicateDocument, insert_document, read_documents_to_index, set_approved
-from fakes import FakeCollection, fake_gemini, reply_with
+from extract import EXTRACTOR_VERSION
+from fakes import FakeCollection, fake_gemini, reply_with, reply_with_claims
+from ingest import chunk_document
 from pdf_samples import blank_pdf, encrypted_pdf, numbered_sections
 from pipeline import ModelUnavailable, chunk_ids_and_metadata
 from retrieve import EMBEDDING_MODEL, content_hash, make_chunk_id, new_index
@@ -42,6 +45,11 @@ def fake_embed(texts: list[str]) -> list[list[float]]:
     return [VECTOR for _ in texts]
 
 
+def found_two(client, document_id: int, filename: str, chunks: list[str]) -> dict:
+    """Stands in for the obligation extraction (P2.2) where a test doesn't exercise it: two obligations kept."""
+    return {"status": "done", "accepted": 2, "rejected": 0}
+
+
 @pytest.fixture
 def app_state(monkeypatch) -> State:
     """What startup would have put on app.state, made by hand: these tests never run the real startup.
@@ -55,6 +63,7 @@ def app_state(monkeypatch) -> State:
     monkeypatch.setattr(api, "database_reachable", lambda: True)
     monkeypatch.setattr(api, "document_exists", lambda filename: False)
     monkeypatch.setattr(api, "embed", fake_embed)
+    monkeypatch.setattr(api, "extract_and_store", found_two)
     return state
 
 
@@ -98,21 +107,32 @@ def test_a_rejected_upload_never_reaches_the_model_the_database_or_the_index(cli
     assert not api.UPLOAD_LOCK.locked()  # a refusal still lets the next upload in
 
 
-def test_an_accepted_upload_is_stored_with_its_text_and_vectors_then_indexed(client, monkeypatch, app_state):
-    stored, indexed = [], []
+def test_an_accepted_upload_is_stored_with_its_text_and_vectors_then_indexed_then_extracted(client, monkeypatch,
+                                                                                          app_state):
+    stored, indexed, steps = [], [], []
 
     def insert(**row):
         stored.append(row)
         return 41
 
+    def index(collection, filename, chunks, embeddings):
+        indexed.append((filename, chunks, embeddings))
+        steps.append("index")
+
+    def extract(client, document_id, filename, chunks):
+        steps.append(("extract", client, document_id, filename, chunks))
+        return found_two(client, document_id, filename, chunks)
+
     monkeypatch.setattr(api, "insert_document", insert)
-    monkeypatch.setattr(api, "index_document",
-                        lambda collection, filename, chunks, embeddings: indexed.append((filename, chunks, embeddings)))
+    monkeypatch.setattr(api, "index_document", index)
+    monkeypatch.setattr(api, "extract_and_store", extract)
     text = "Section 1. Scope\nKeep records for 6 years."
     response = upload(client, "Retention Policy v2.txt", text.encode())
     assert response.status_code == 200
     assert response.json() == {"filename": "Retention Policy v2.txt", "chunks": 1, "approved": False,
-                               "doc_type": "internal_policy"}
+                               "doc_type": "internal_policy", "extraction_status": "done", "obligations": 2}
+    # Extracted once the document is stored and searchable, with the app's client and the stored row's id
+    assert steps == ["index", ("extract", app_state.client, 41, "Retention Policy v2.txt", [text])]
     assert stored[0]["content"] == text
     assert stored[0]["chunks"] == [{"chunk_id": make_chunk_id("Retention Policy v2.txt", 0, text), "chunk_index": 0,
                                     "content_hash": content_hash(text), "chunk_text": text, "embedding": VECTOR,
@@ -121,6 +141,17 @@ def test_an_accepted_upload_is_stored_with_its_text_and_vectors_then_indexed(cli
     assert filename == "Retention Policy v2.txt"
     assert embeddings == [VECTOR]  # indexed with the vectors just stored, not embedded a second time
     assert "Retention Policy v2.txt" in app_state.indexed_documents
+
+
+def test_an_upload_whose_extraction_failed_still_succeeds_and_says_so(client, monkeypatch, app_state):
+    monkeypatch.setattr(api, "insert_document", lambda **row: 41)
+    monkeypatch.setattr(api, "index_document", lambda collection, filename, chunks, embeddings: None)
+    monkeypatch.setattr(api, "extract_and_store", lambda client, document_id, filename, chunks: {
+        "status": "failed", "accepted": 0, "rejected": 0})
+    response = upload(client, "policy.txt", b"Section 1. Scope")
+    assert response.status_code == 200
+    assert (response.json()["extraction_status"], response.json()["obligations"]) == ("failed", 0)
+    assert "policy.txt" in app_state.indexed_documents  # searchable all the same
 
 
 def test_an_upload_logs_its_size_then_its_chunks_seconds_and_peak_memory(client, monkeypatch, caplog):
@@ -453,8 +484,9 @@ def test_startup_stops_if_the_database_never_answers(monkeypatch):
 
 @pytest.fixture
 def stored_client(database, monkeypatch) -> TestClient:
-    state = State({"collection": new_index(), "client": None, "indexed_documents": set(), "failed_documents": [],
-                   "reviewers": REVIEWERS, "recent_uploads": {}})
+    # The real SDK, no network: an upload's extraction (P2.2) finds no obligation unless a test says otherwise
+    state = State({"collection": new_index(), "client": fake_gemini(lambda request: reply_with_claims([])),
+                   "indexed_documents": set(), "failed_documents": [], "reviewers": REVIEWERS, "recent_uploads": {}})
     monkeypatch.setattr(api.app, "state", state)
     monkeypatch.setattr(api, "embed", fake_embed)
     # A question gets fake_embed's vector too, so every chunk in the index is at distance 0 from it, and the 79 MB
@@ -491,6 +523,43 @@ def test_an_upload_is_stored_with_its_vectors_and_listed_unapproved(stored_clien
     document = listed(stored_client)["Retention Policy v2.txt"]
     assert (document["approved"], document["retired"]) == (False, False)
     assert chunks_stored(database) == 1
+
+
+BREACH_TEXT = "Section 2. Breach Notification\nThe Data Protection Officer must be notified within 30 days of discovery."
+BREACH_CLAIM = {"chunk": 0, "quote": "The Data Protection Officer must be notified within 30 days of discovery",
+                "topic": "breach_notification", "obligation": "Notify the DPO of a breach",
+                "recipient": "The Data Protection Officer", "value": 30, "unit": "days"}
+
+
+def test_an_uploads_verified_obligations_are_stored_and_listed_for_reviewers(stored_client):
+    stored_client.app.state.client = fake_gemini(lambda request: reply_with_claims(
+        [BREACH_CLAIM, {**BREACH_CLAIM, "value": 72, "unit": "hours"}]))  # the second claim isn't in the text
+    response = upload(stored_client, "policy.txt", BREACH_TEXT.encode())
+    assert (response.json()["extraction_status"], response.json()["obligations"]) == ("done", 1)
+    [chunk] = chunk_document(BREACH_TEXT)
+    listing = stored_client.get("/documents/policy.txt/obligations")  # no token: reads are public
+    assert listing.json() == {
+        "filename": "policy.txt", "extraction_status": "done", "extractor_version": EXTRACTOR_VERSION, "count": 1,
+        "obligations": [{"chunk_id": make_chunk_id("policy.txt", 0, chunk), "topic": "breach_notification",
+                         "obligation": "Notify the DPO of a breach", "recipient": "The Data Protection Officer",
+                         "value": 30, "unit": "days", "hours": 720, "quote": BREACH_CLAIM["quote"]}]}
+
+
+def test_an_upload_whose_model_is_busy_is_stored_and_marked_for_extract_all(stored_client):
+    stored_client.app.state.client = fake_gemini(lambda request: httpx.Response(
+        503, json={"error": {"code": 503, "message": "overloaded", "status": "UNAVAILABLE"}}))
+    response = upload(stored_client, "policy.txt", BREACH_TEXT.encode())
+    assert response.status_code == 200
+    assert response.json()["extraction_status"] == "failed"
+    assert "policy.txt" in listed(stored_client)
+    listing = stored_client.get("/documents/policy.txt/obligations").json()
+    assert (listing["extraction_status"], listing["count"]) == ("failed", 0)
+    assert [d["filename"] for d in db.read_documents_to_extract(EXTRACTOR_VERSION)] == ["policy.txt"]
+
+
+def test_the_obligations_of_an_unknown_document_are_404(stored_client):
+    response = stored_client.get("/documents/nothing.txt/obligations")
+    assert (response.status_code, response.json()) == (404, {"detail": "document not found"})
 
 
 def test_uploading_the_same_name_twice_is_409_and_keeps_the_first(stored_client, database):

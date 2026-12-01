@@ -22,11 +22,12 @@ from auth import reviewer_for, reviewer_tokens
 from govern import is_expired
 from db import (DuplicateDocument, database_reachable, delete_document, document_exists, insert_document,
                 read_document, read_documents, read_documents_to_index, read_governance_events, read_log_db,
-                reinstate_document, retire_document, set_approved, set_doc_type)
+                read_obligations, reinstate_document, retire_document, set_approved, set_doc_type)
+from extract import EXTRACTOR_VERSION
 from generate import new_client
 from ingest import chunk_document
-from pipeline import (ModelUnavailable, answer_question, chunk_rows, index_document, index_documents,
-                      stored_embeddings)
+from pipeline import (ModelUnavailable, answer_question, chunk_rows, extract_and_store, index_document,
+                      index_documents, stored_embeddings)
 from retrieve import EMBEDDER, embed, new_index, onnx_settings, remove_from_index
 from upload import DEFAULT_DOC_TYPE, MAX_UPLOAD_BYTES, DocType, UploadRejected, prepare_upload
 
@@ -225,6 +226,16 @@ def documents():
     return {"count": len(docs), "documents": docs}
 
 
+@app.get("/documents/{filename}/obligations")
+def obligations(filename: str):
+    """A document's obligations as the current extractor found them and code verified them (P2.2), with its extraction
+    status: what a reviewer reads before approving. Public, like /documents, because this is a demo."""
+    result = read_obligations(filename, EXTRACTOR_VERSION)
+    if result is None:
+        raise HTTPException(status_code=404, detail="document not found")
+    return result
+
+
 def upload_retry_after(recent: dict[str, deque], client: str, now: float) -> int | None:
     """None if `client` may upload now, and this upload is counted; otherwise the seconds until it may.
 
@@ -251,7 +262,8 @@ def upload(
     # From P2.1. A client that doesn't send it, as the dashboard before P2.1 doesn't, uploads an internal policy.
     doc_type: str = Form(DEFAULT_DOC_TYPE),
 ):
-    """Check everything, embed, then one insert, then index. A failed upload leaves nothing behind.
+    """Check everything, embed, then one insert, then index, then extract its obligations. A failed upload leaves
+    nothing behind; a failed extraction doesn't fail the upload.
 
     A plain `def`, not `async def`: FastAPI runs it in a worker thread, so parsing and embedding a
     large PDF don't hold up other requests. Nothing is written to disk. One document is indexed at a
@@ -295,7 +307,7 @@ def already_exists(filename: str) -> HTTPException:
 
 def process_upload(state: State, raw_name: str | None, data: bytes, *, owner: str, version: str,
                    review_date: str, doc_type: str = DEFAULT_DOC_TYPE) -> dict:
-    """Prepare, embed, insert, index: the upload itself, run while UPLOAD_LOCK is held. `state` is app.state."""
+    """Prepare, embed, insert, index, extract: the upload itself, run while UPLOAD_LOCK is held. `state` is app.state."""
     try:
         prepared = prepare_upload(raw_name, data, owner=owner, version=version, review_date=review_date,
                                   doc_type=doc_type)
@@ -333,8 +345,12 @@ def process_upload(state: State, raw_name: str | None, data: bytes, *, owner: st
         raise HTTPException(status_code=500, detail=INDEXING_FAILED)
     state.indexed_documents.add(prepared.filename)
 
+    # From P2.2: the document's obligations, once it is stored and searchable. One attempt, because a visitor is
+    # waiting; it never raises, and a failure is recorded on the document for extract_all.py to try again.
+    extraction = extract_and_store(state.client, document_id, prepared.filename, prepared.chunks)
     return {"filename": prepared.filename, "chunks": len(prepared.chunks), "approved": False,
-            "doc_type": prepared.doc_type}
+            "doc_type": prepared.doc_type, "extraction_status": extraction["status"],
+            "obligations": extraction["accepted"]}
 
 
 # Reads "Authorization: Bearer <token>", and gives /docs its Authorize button. auto_error=False, so that a missing
