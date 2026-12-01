@@ -40,7 +40,13 @@ The labels are never edited to improve a number. Every run's results file record
 - **Topic:** of the required labels found, the share filed under the label's topic.
 - **Hours:** of the labels found, the share whose hours code computed as the label says. That's 14: the 13 required, plus label 6, which is allowed.
 
-**Each label, found in how many of the 3 runs:** every label 3 of 3, except label 2, found in 0 of 3. The three runs kept the same claims.
+**Each label, found in how many of the 3 runs:** every label 3 of 3, except label 2, found in 0 of 3.
+
+**The three runs found the same obligations:** each claim's chunk, topic, number, unit and hours. Their wording varied slightly (corrected at P2.3; this said "the same claims"):
+- **Where a quote starts:** run 2 began Art. 33(1)'s quote at "1In…" where run 1 began at "1. 1In…". Run 3 began Art. 12(3)'s at "3. 1The…".
+- **The recipient:** runs 2 and 3 wrote "the supervisory authority" where run 1 wrote "supervisory authority", and run 2 wrote "the Data Protection Officer" for run 1's "Data Protection Officer". Run 2 named "data subjects" as the recipient of the retention policy's access requests; run 1 named none.
+
+The comparison (P2.3) reads only the topic, number, unit and hours, so it gives every run the same result. Only the text a card shows would differ.
 
 ### The one miss: label 2
 
@@ -62,7 +68,7 @@ Art. 12(3) says the one-month period "may be extended by two further months". No
 
 ### Claims without a number (listed, not scored)
 
-Each run kept the same 7, each quote checked against its chunk:
+Each run kept the same 7 obligations, each quote checked against its chunk:
 - **Art. 12(3) and 12(4):** "without undue delay" and "without delay", from the same sentences as the one-month limits;
 - **Art. 17(1):** erasure "without undue delay";
 - **Art. 33(1):** "without undue delay";

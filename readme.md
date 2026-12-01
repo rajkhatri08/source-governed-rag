@@ -66,7 +66,7 @@ A chunk's id is `{filename}::{position}::{first 12 characters of the SHA-256 of 
 | `upload.py` | Every check on an upload, before anything is stored; text extraction from .txt and .pdf, dropping page furniture |
 | `retrieve.py` | The one embedding model; build the vector index, embed, search, add to a live index; content-derived chunk ids |
 | `generate.py` | Prompt construction, the Gemini client (with a timeout) and the model call |
-| `govern.py` | The refusal check, approval and review-date checks (fail closed), warnings and tier classification |
+| `govern.py` | The refusal check, approval and review-date checks (fail closed), warnings and tier classification; the comparison of the sources' obligations (the floor, each policy's verdict, each topic's status) |
 | `db.py` | SQLAlchemy models, audit log, documents and their governance (read for every question), retire and reinstate, the governance history |
 | `auth.py` | Reviewer tokens: reading `REVIEWER_TOKENS`, and finding whose token a request carries |
 | `api.py` | FastAPI endpoints, the reviewer check on governance changes, the upload limit |
@@ -189,6 +189,36 @@ A failed extraction never fails the upload. The model may be busy, its reply may
 - **no claim rejected.**
 
 The call takes 3–24 seconds, set by how much the model thinks, which follows how many obligations a document holds rather than its length.
+
+### Comparing the sources
+
+`govern.compare_obligations` decides what the stored claims mean when an answer's sources disagree. It's pure code: no model, no database. The API uses it from P2.4.
+
+**What it compares:** only the claims from the chunks that passed the relevance filter, and only on topics where a shorter time is always stricter: breach notification, data subject requests, incident escalation and vendor assessment. A topic gets a report only when two or more sources state a comparable time limit on it.
+- **A source's requirement** is its strictest claim. "Within one month" beats the "two further months" extension.
+- **The floor** is the strictest requirement among regulations in force: approved, and not past their review date.
+- **Each internal policy is judged against the floor:**
+
+  | Policy | Laxer than the floor | Equal or stricter |
+  |---|---|---|
+  | Approved (overdue for review or not) | `gap` | `meets` |
+  | Draft | `would_gap_if_approved` | `not_in_force` |
+
+  - **Overdue still counts:** an approved policy overdue for review is still the rule people follow, and being overdue is exactly when nobody notices.
+  - **`uncertain`:** when exactly one side is in months and the other falls between 28 and 31 days a month (30 days against one month), because the answer depends on which month.
+
+**Each topic's status,** decided only by approved policies (a draft never decides):
+- **`GAP`:** any `gap`;
+- **`UNCERTAIN`:** otherwise, any `uncertain`;
+- **`CONSISTENT`:** otherwise, when there is a floor;
+- **`POLICY_CONFLICT`:** no floor, and approved policies disagree;
+- **`NO_FLOOR`:** otherwise.
+
+Every report carries a reason sentence and each claim's quote and recipient. When a policy's recipient differs from the floor's, ignoring case and a leading "the", the sentence names both: "retention_policy_v1.txt (Data Protection Officer, 30 days) is laxer than the floor of 72 hours (supervisory authority competent in accordance with Article 55) set by gdpr_ch3.txt."
+
+**On the seed documents,** under the evaluation's governance:
+- **Breach notification:** the retention policy's 30 days for telling the DPO is a gap against GDPR's 72 hours for telling the supervisory authority. The recipients differ by design: if the DPO can hear of a breach 30 days late, the 72 hours can't be met, and the report shows both recipients. The unapproved draft's 24 hours is stricter, but not in force.
+- **Data subject requests:** the retention policy's 60 days is a gap against one month, and the draft's 14 days is stricter but not in force.
 
 ---
 
@@ -398,9 +428,17 @@ From Ship 2.2 a question is embedded at its own length and the model runs on one
 - **A number must be written as digits or as an English word up to ninety-nine.** "A week", "a month" or "an hour" has no number, so such a claim is rejected, as is a number in another language. In a public privacy policy this rejected one claim that was arguably right.
 - **Working days and business days are kept but never compared,** and a month counts 30 days.
 - **Code checks the quote, the number, the unit and the recipient, not the topic or the one-line summary.** A real quote filed under the wrong topic passes; on the seed documents, every topic was right (13 of 13).
-- **A document's claims come from the one model call at its upload.** Three runs on the seed documents gave the same claims, but runs can differ.
+- **A document's claims come from the one model call at its upload.** Three runs on the seed documents found the same obligations (chunk, topic, number and unit). Where some quotes start, and the recipients' wording ("the Data Protection Officer" or "Data Protection Officer"), differed between runs.
 - **It was measured on five short documents and 15 labels written by one person,** so recall on unfamiliar documents is unmeasured.
 - **A failed extraction leaves the document without claims** until someone runs `extract_all.py`. The document stays searchable.
+
+**The comparison judges only what retrieval found, and only by numbers.**
+- **What retrieval found:** a floor or a policy whose chunk misses the relevance cutoff isn't compared; the draft's breach section misses it on every breach question in the evaluation. Comparing every in-force claim in the corpus would catch that, but it would show sources the answer never used.
+- **Conditions are ignored:** the security policy's 2 hours applies only to payment data, but counts as its requirement.
+- **Recipients are named, not compared:** a policy whose recipient differs from the floor's can still be a gap. The reason sentence names both, so a reviewer can judge.
+- **Retention periods and "other" obligations are never compared:** a retention period can be a minimum or a maximum, and the claim doesn't say which.
+- **12 months against a year is `uncertain`,** since 12 months can be 336 to 372 days.
+- **The comparison doesn't know the question:** a question about refusing a request that retrieves GDPR's one-month deadline and the retention policy's 60 days gets a gap report all the same.
 
 **The extraction lengthens uploads.** One call per upload took 3 to 24 seconds locally, set by how long the model thinks, which follows how many obligations a document holds. A short PDF's upload on the free server would roughly double (an estimate until it is timed there). Another upload waits meanwhile.
 
@@ -412,7 +450,7 @@ From Ship 2.2 a question is embedded at its own length and the model runs on one
 
 **Answers are shown with only a little Markdown.** The dashboard draws an answer's paragraphs, line breaks, lists, bold, italics and inline code, and shows everything else exactly as typed: HTML, images, links and headings. An answer can repeat text planted in an uploaded document, and an image would make the browser fetch its address, which could carry data away; a link could be clicked. The renderer is the dashboard's own, about 170 lines with its comments: it makes only a handful of elements, takes no attribute from the answer, and lets React escape all the text.
 
-**Tests check logic, not answers.** The unit tests cover the tier rules and their order, the refusal check, the chunker, PDF cleaning, every upload check, chunk ids, the audit row, the mapping of model failures to 503 (through the real Gemini SDK on a simulated network) and the CORS headers on error responses, reviewer tokens (missing, wrong, unset, malformed) and the upload limit. The database tests run against a real Postgres built by the migrations: storing an upload with its vectors, a duplicate refused by the database's own unique constraint, the clean-up after a failed index, the approve, revoke, retire and reinstate endpoints, a question's audit row, and an approval, a revocation, a retirement and a reinstatement each changing the next answer on the same index, with no restart. They also cover each change's governance event, written in the change's own transaction, and Postgres refusing to update, delete or truncate the history. CI runs them all on every push. The obligation extraction's tests cover every rule a claim must pass, a reply that stops early or isn't JSON, a busy model (retried by the backfill, never by an upload), and the claims and the document's extraction status stored in one transaction, never twice for one version. Whether an answer is right is the evaluation's job, not the tests'. Still untested: two uploads of one name racing each other (the test reproduces the second insert, not the race), the startup handler as a whole (its parts are tested separately), and the dashboard's pages in a browser. CI lints and builds the dashboard, and unit-tests its API calls (the wait for `/health`, the wait after a quiet spell, the time limits), the text it builds from replies, and the HTML it draws from answers, an answer carrying HTML, an image and a link included.
+**Tests check logic, not answers.** The unit tests cover the tier rules and their order, the refusal check, the chunker, PDF cleaning, every upload check, chunk ids, the audit row, the mapping of model failures to 503 (through the real Gemini SDK on a simulated network) and the CORS headers on error responses, reviewer tokens (missing, wrong, unset, malformed) and the upload limit. The database tests run against a real Postgres built by the migrations: storing an upload with its vectors, a duplicate refused by the database's own unique constraint, the clean-up after a failed index, the approve, revoke, retire and reinstate endpoints, a question's audit row, and an approval, a revocation, a retirement and a reinstatement each changing the next answer on the same index, with no restart. They also cover each change's governance event, written in the change's own transaction, and Postgres refusing to update, delete or truncate the history. CI runs them all on every push. The obligation extraction's tests cover every rule a claim must pass, a reply that stops early or isn't JSON, a busy model (retried by the backfill, never by an upload), and the claims and the document's extraction status stored in one transaction, never twice for one version. The comparison's tests run it on the claims the extraction kept from the seed documents, check it against the evaluation's frozen conflict labels, and cover every rule with cases of their own: the month that makes a verdict uncertain, a draft that never decides, a regulation that isn't in force. Whether an answer is right is the evaluation's job, not the tests'. Still untested: two uploads of one name racing each other (the test reproduces the second insert, not the race), the startup handler as a whole (its parts are tested separately), and the dashboard's pages in a browser. CI lints and builds the dashboard, and unit-tests its API calls (the wait for `/health`, the wait after a quiet spell, the time limits), the text it builds from replies, and the HTML it draws from answers, an answer carrying HTML, an image and a link included.
 
 **Heading detection is pattern-based.** The chunker recognises two kinds of heading: a line that is exactly `Art. N GDPR` (a long article is then split at its numbered paragraphs, `1.`, `2.` …) and a line starting `Section N.`. A document structured any other way — "Article 5", "§ 3", "1.1" — gets the fallback: lines packed into chunks of up to 1,000 characters. It splits only between lines, so in a hard-wrapped text file a chunk can end mid-paragraph, and a single line over 1,500 characters is cut into 1,000-character pieces overlapping by 50, wherever the cuts fall.
 

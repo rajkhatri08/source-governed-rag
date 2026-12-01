@@ -1509,7 +1509,7 @@ Commits: the P2.2 commit in each repository. Migration `0007`.
 - **`CLAUDE.md` no longer says to point the dashboard's `.env.local` at Render** (Raj's correction): it stays on `http://127.0.0.1:8000`.
 
 **Alternatives considered.**
-- **Temperature 0,** as the task said. It's against Google's guidance for this model family. Three runs at the default gave identical claims on the seed documents.
+- **Temperature 0,** as the task said. It's against Google's guidance for this model family. Three runs at the default found the same obligations on the seed documents (chunk, topic, number, unit), worded slightly differently: where some quotes start, and "the" before a recipient. Corrected at P2.3: this said "identical claims".
 - **Every obligation in the five topics,** with or without timing. That means longer replies, a slower upload, and claims Phase 2 can't compare.
 - **The number and the unit as two separate checks,** as the task said. A quote saying "30 days … 72 hours" would then pass a claim of 30 hours.
 - **The SDK's `response.parsed`:** one invalid claim would lose the whole reply.
@@ -1588,3 +1588,78 @@ Commits: the P2.2 commit in each repository. Migration `0007`.
 - **The timing calls:** 3, on three public PDFs, as above.
 - **The dev database:** `extract_all.py` extracted its 4 active documents (16 claims) in 1.4–17.8 s each. A second `--dry-run` found nothing left. The stored chunk ids match the index's.
 - **The dashboard:** lint clean, 48 tests, build.
+
+## 1 Dec 2026 · P2.3: the comparison, in code: the floor, each policy's verdict, each topic's status
+
+Commits: the P2.3 commit, backend only. No migration, no model call.
+
+**Context.** P2.2 stores each document's verified time limits, but nothing yet says what they mean when an answer's sources disagree. Phase 2's point is that a regulation sets a floor and an internal policy can fall short of it. That has to be decided by code a reviewer can follow, with every claim quoted and every result explained, and tested without the model.
+
+**Decision.**
+- **`govern.compare_obligations(claims, governance, today)`:** pure, with no model and no database, and the date only through `today`, as `classify` takes it.
+  - **`claims`:** those of the chunks that passed the relevance filter, each with its `source`. The caller filters: one filter, applied once.
+  - **`governance`:** by filename, with the type P2.4 adds to `read_governance`.
+- **Per topic, in the order of each topic's first claim:**
+  - **A source's requirement** is its strictest comparable claim: the fewest hours, the first of equals.
+  - **The floor** is the strictest requirement among regulations in force (approved, review date valid and not passed).
+  - **Each internal policy gets a verdict against it:**
+    - approved (overdue for review or not): `gap` or `meets`;
+    - a draft: `would_gap_if_approved` or `not_in_force`;
+    - either: `uncertain`, `not_compared` or `no_floor`.
+  - **The status** follows from approved policies alone.
+  - **Each report carries** one reason sentence, and every claim with its quote and recipient.
+- **Raj's calls (1 Dec):**
+  - **An `UNCERTAIN` status.** The task's list (GAP, CONSISTENT, POLICY_CONFLICT, NO_FLOOR) had none for an approved policy whose comparison depends on the month. Such a topic would have fallen through to NO_FLOOR while a floor exists. P2.5 already planned an "uncertain" badge.
+  - **Only four topics compared:** breach notification, data subject requests, incident escalation and vendor assessment, where a shorter time is always stricter. Not `retention_period`: a retention period can be a minimum or a maximum, and a claim doesn't say which. Not `other`, which holds unrelated obligations.
+  - **A report only when two or more sources have a comparable claim on the topic.** With one, there is nothing to compare.
+  - **Both recipients named when they differ** (asked for before the commit). A GAP or UNCERTAIN sentence names a policy's recipient beside its time limit, and the floor's beside the floor, when the two differ: "retention_policy_v1.txt (Data Protection Officer, 30 days) is laxer than the floor of 72 hours (supervisory authority competent in accordance with Article 55) set by gdpr_ch3.txt."
+    - **The same** means matching ignoring case and a leading "the", which is also left out when a recipient is named.
+    - **When they're the same or one is missing,** the sentence names neither.
+    - **Several policies:** only those with another recipient are named, and the floor's recipient once.
+- **`uncertain`:** exactly one side in months, N of them, and the other between 28N and 31N days. Then no 30-day convention can decide it. Outside that range, the convention can't change the order. 60 days is laxer than any month; 14 days is stricter than any.
+- **Failing closed:**
+  - only `approved is True` counts as approved;
+  - an unreadable review date counts as passed;
+  - a source with no row is a draft internal policy;
+  - only `doc_type == "regulation"` is a regulation;
+  - a retired source is ignored, as `governed_chunks` already drops it.
+- **P2.2's docs corrected.** They said the three runs gave "the same claims". The runs found the same obligations (chunk, topic, number, unit, hours), but some quotes started at a different point, and recipients differed by "the", or were named in one run and not another. The comparison reads only the topic, number, unit and hours, so every run gives the same reports.
+
+**Alternatives considered.**
+- **Comparing against every in-force claim in the corpus,** not only the retrieved chunks. That would catch a floor retrieval missed, but it breaks the one-filter rule and shows sources the answer never used. P2.4's conflict recall shows whether such misses happen.
+- **The task's four statuses only:** a topic with a floor and an uncertain approved policy would read NO_FLOOR.
+- **Comparing retention periods by the fewest hours:** wrong for every minimum retention period, such as tax or anti-money-laundering records.
+- **A report when two sources have any claim:** a source with only "without undue delay" can't be compared.
+- **Letting drafts decide:** a draft is a proposal, so only approved rules create a gap or a conflict.
+- **Comparing recipients:** the 30-day DPO deadline against the 72-hour authority deadline is the gap Phase 2 exists to show. The internal escalation feeds the external notification, so the report shows both recipients and lets a reviewer judge.
+
+**Consequences and limitations.**
+- **Retrieval decides what is compared.** The draft's breach section misses the cutoff on every breach question in the evaluation (P0.5), so the live breach report compares GDPR with the retention policy alone.
+- **The comparison doesn't know the question.** A question about refusing a request that retrieves Art. 12(3) and the retention policy's access section gets a GAP report all the same. P2.4's `no_conflict_expected` group counts such false alarms.
+- **Conditions are ignored:** the security policy's requirement is its 2 hours, which applies only to payment data. No regulation in the corpus speaks to incident escalation.
+- **A wrongly filed topic** is compared under that topic. P2.2 measured topics 13 of 13 right.
+- **12 months against a year is `uncertain`:** 12 months can be 336 to 372 days.
+- **Drafts never decide,** so GDPR plus a laxer draft reads CONSISTENT. The draft's row says `would_gap_if_approved`.
+- **Not wired in yet.** P2.4 will:
+  - add `doc_type` to `read_governance`;
+  - load the passing chunks' claims by `chunk_id`, current extractor version, each with its `source`;
+  - call this from `/query`;
+  - store the reports in the audit row;
+  - run the eval.
+
+**How it was verified.**
+- **pytest:** 511 passed, against 454 before. The 57 new tests in `tests/test_comparison.py` take two forms:
+  - **The corpus:** the claims P2.2 kept from the seed documents (run 1 of its committed results), under the eval database's governance on 2026-11-18. They give two reports:
+    - **data subject requests, GAP:** floor 1 month from Art. 12(3); retention's 60 days `gap`; the draft's 14 days `not_in_force`;
+    - **breach notification, GAP:** floor 72 hours from Art. 33(1); retention's 30 days `gap`; the draft's 24 hours `not_in_force`. Its reason names the Data Protection Officer against the supervisory authority; the access-requests reason names no one, because the retention policy's access claim has no recipient;
+    - nothing for escalation, vendors or retention.
+
+    They also match the eval's frozen labels (`BREACH_CONFLICT`, `ACCESS_CONFLICT`, `AUTOMATED_CONFLICT`) in topic, floor and verdicts.
+  - **Synthetic cases:** every rule, the month band and every reason sentence, recipients included.
+- **Broken on purpose, in memory, without changing a file.** Each of four rules made tests fail:
+  - the month band narrowed;
+  - retention added to the topics compared;
+  - drafts allowed to decide: caught by one test at first, so one more was added and now two catch it;
+  - every source treated as a regulation.
+  - **The recipient rule, three ways:** recipients never differing, a leading "the" not dropped, the floor's recipient never named. Each made tests fail.
+- **Read by hand:** the reports for all 21 claims.
