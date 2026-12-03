@@ -35,6 +35,8 @@ class AuditEntry(Base):
     sources = Column(Text)  # JSON list of chunk ids
     chunks = Column(Text)  # from P0.2: JSON list of {chunk_id, source, content_hash, distance}
     warnings = Column(Text)
+    # From P2.4 (migration 0008): JSON list of govern.compare_obligations' reports, [] when none; null before P2.4
+    conflicts = Column(Text)
 
 
 class Document(Base):
@@ -131,8 +133,9 @@ class DuplicateDocument(Exception):
 
 
 def new_audit_entry(question: str, *, answer: str, tier: str, reason: str,
-                    chunks: list[dict], warnings: list[str]) -> AuditEntry:
-    """One audit row. `chunks` are the chunks that passed the relevance filter, best first.
+                    chunks: list[dict], warnings: list[str], conflicts: list[dict]) -> AuditEntry:
+    """One audit row. `chunks` are the chunks that passed the relevance filter, best first; `conflicts` are the
+    comparison's reports on their sources (P2.4), [] when there are none.
 
     The `*` makes every argument after `question` keyword-only, so `answer` and `reason`
     (both strings) can't be swapped by position.
@@ -146,22 +149,24 @@ def new_audit_entry(question: str, *, answer: str, tier: str, reason: str,
         top_distance=chunks[0]["distance"] if chunks else None,  # None, not 0.0: 0.0 would mean a perfect match
         sources=json.dumps([c["chunk_id"] for c in chunks]),
         chunks=json.dumps(chunks),
-        warnings=json.dumps(warnings)
+        warnings=json.dumps(warnings),
+        conflicts=json.dumps(conflicts),
     )
 
 
 def log_query_db(question: str, *, answer: str, tier: str, reason: str,
-                 chunks: list[dict], warnings: list[str]) -> None:
+                 chunks: list[dict], warnings: list[str], conflicts: list[dict]) -> None:
     """Append one row to the audit log (see new_audit_entry)."""
     session = Session()
     session.add(new_audit_entry(question, answer=answer, tier=tier, reason=reason,
-                                chunks=chunks, warnings=warnings))
+                                chunks=chunks, warnings=warnings, conflicts=conflicts))
     session.commit()
     session.close()
 
 
 def audit_entry_to_dict(r: AuditEntry) -> dict:
-    """An audit row as /audit returns it. Rows written before P0.2 have no answer, chunks or created_at: null."""
+    """An audit row as /audit returns it. Rows written before P0.2 have no answer, chunks or created_at, and rows
+    written before P2.4 no conflicts: null. An empty list means the sources were compared and none disagreed."""
     if r.created_at is not None:
         timestamp = r.created_at.astimezone(timezone.utc).isoformat()  # Postgres returns it in the session's zone
     else:
@@ -176,7 +181,8 @@ def audit_entry_to_dict(r: AuditEntry) -> dict:
         "top_distance": r.top_distance,
         "sources": json.loads(r.sources),
         "chunks": json.loads(r.chunks) if r.chunks is not None else None,
-        "warnings": json.loads(r.warnings)
+        "warnings": json.loads(r.warnings),
+        "conflicts": json.loads(r.conflicts) if r.conflicts is not None else None,  # from P2.4
     }
 
 
@@ -210,17 +216,18 @@ def read_documents():
 
 
 def read_governance(filenames: list[str]) -> dict[str, dict]:
-    """These documents' approval, retirement and review date as Postgres holds them now, by filename: one query.
+    """These documents' approval, retirement, review date and type as Postgres holds them now, by filename: one query.
 
     answer_question calls it for every question. A filename with no row is left out; the caller decides what that
-    means (unapproved).
+    means (unapproved). The type (from P2.4) is what the comparison needs: only a regulation sets a floor.
     """
     session = Session()
     try:
-        rows = (session.query(Document.filename, Document.approved, Document.retired, Document.review_date)
+        rows = (session.query(Document.filename, Document.approved, Document.retired, Document.review_date,
+                              Document.doc_type)
                 .filter(Document.filename.in_(filenames)).all())
-        return {filename: {"approved": approved, "retired": retired, "review_date": review_date}
-                for filename, approved, retired, review_date in rows}
+        return {filename: {"approved": approved, "retired": retired, "review_date": review_date, "doc_type": doc_type}
+                for filename, approved, retired, review_date, doc_type in rows}
     finally:
         session.close()
 
@@ -527,6 +534,28 @@ def read_obligations(filename: str, version: str) -> dict | None:
                         "quote": r.quote} for r in rows]
         return {"filename": doc.filename, "extraction_status": doc.extraction_status,
                 "extractor_version": doc.extractor_version, "count": len(obligations), "obligations": obligations}
+    finally:
+        session.close()
+
+
+def read_chunk_obligations(chunk_ids: list[str], version: str) -> dict[str, list[dict]]:
+    """These chunks' obligations from extractor `version`, by chunk id, each chunk's in the order stored: one query.
+
+    From P2.4: answer_question calls it for every question, for the chunks the answer may use. A chunk without
+    obligations is left out. Matched by chunk id alone: the id holds the start of its text's hash, so a claim is read
+    only for the text it was verified against.
+    """
+    session = Session()
+    try:
+        rows = (session.query(Obligation)
+                .filter(Obligation.chunk_id.in_(chunk_ids), Obligation.extractor_version == version)
+                .order_by(Obligation.id).all())
+        claims: dict[str, list[dict]] = {}
+        for r in rows:
+            claims.setdefault(r.chunk_id, []).append({"topic": r.topic, "obligation": r.obligation,
+                                                      "recipient": r.recipient, "value": r.value, "unit": r.unit,
+                                                      "hours": r.hours, "quote": r.quote})
+        return claims
     finally:
         session.close()
 

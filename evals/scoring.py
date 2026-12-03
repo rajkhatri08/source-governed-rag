@@ -3,7 +3,15 @@ import hashlib
 import json
 import subprocess
 
-METRICS = ["refusal", "facts", "tier", "sources"]
+ANSWER_METRICS = ["refusal", "facts", "tier", "sources"]
+# From P2.4: the answer's conflict reports (govern.compare_obligations), scored on the conflict and
+# no_conflict_expected groups only, the questions whose labels say what to expect
+CONFLICT_METRICS = ["conflict_topic", "conflict_floor", "conflict_verdicts", "no_false_alarm"]
+METRICS = ANSWER_METRICS + CONFLICT_METRICS
+# The statuses that ask a reader to look: an alarm. CONSISTENT and NO_FLOOR only inform (Raj's call, 3 Dec)
+ALARMS = ("GAP", "UNCERTAIN", "POLICY_CONFLICT")
+# The floors the conflict labels name, in hours, a month counting 720 as extract.hours_for counts it
+FLOOR_HOURS = {"72 hours": 72, "one month": 720}
 
 
 def sha256_text(text: str) -> str:
@@ -58,12 +66,50 @@ def missing_sources(passing_chunks: list[dict], expected_sources: list) -> list[
                        for chunk in passing_chunks)]
 
 
+def wrong_verdicts(report: dict | None, expected: dict) -> dict:
+    """Each labelled policy whose verdict in the report isn't its labelled one, with the verdict found: None when the
+    policy isn't in the report, or there is no report. A policy the labels don't name isn't scored."""
+    found = {policy["source"]: policy["verdict"] for policy in report["policies"]} if report else {}
+    return {source: found.get(source) for source, verdict in expected["verdicts"].items()
+            if found.get(source) != verdict}
+
+
+def false_alarms(reports: list[dict], expected: dict | None) -> list[str]:
+    """The topics of the alarms the labels don't expect: any alarm where no conflict is expected, otherwise an alarm
+    on a topic other than the labelled one (Raj's call, 3 Dec)."""
+    return [report["topic"] for report in reports
+            if report["status"] in ALARMS and (expected is None or report["topic"] != expected["topic"])]
+
+
+def conflict_scores(question: dict, reports: list[dict]) -> dict:
+    """The conflict metrics from the answer's reports, each None where the labels don't apply it, with the verdicts
+    and the alarms that were wrong.
+
+    A missing report makes topic, floor and verdicts wrong, never inapplicable: the denominator stays the labels'.
+    Verdicts are right only if every labelled policy has its labelled verdict (Raj's call, 3 Dec).
+    """
+    expected = question.get("expected_conflict")
+    scores = {**dict.fromkeys(CONFLICT_METRICS), "wrong_verdicts": {}, "false_alarms": []}
+    if expected is not None:
+        report = next((report for report in reports if report["topic"] == expected["topic"]), None)
+        floor = report["floor"] if report else None
+        scores["wrong_verdicts"] = wrong_verdicts(report, expected)
+        scores["conflict_topic"] = report is not None
+        scores["conflict_floor"] = floor is not None and floor["hours"] == FLOOR_HOURS[expected["floor"]]
+        scores["conflict_verdicts"] = not scores["wrong_verdicts"]
+    if applies(question, "no_false_alarm"):
+        scores["false_alarms"] = false_alarms(reports, expected)
+        scores["no_false_alarm"] = not scores["false_alarms"]
+    return scores
+
+
 def score_question(question: dict, result: dict | None, passing_chunks: list[dict]) -> dict:
     """Each metric is True, False, or None where it doesn't apply. A failed model call (no
     result) scores nothing: it is counted as failed, never as wrong."""
     if result is None:
         return {"failed": True, "refused": None, "refusal": None, "facts": None, "tier": None,
-                "sources": None, "missing_facts": [], "missing_sources": []}
+                "sources": None, "missing_facts": [], "missing_sources": [],
+                **dict.fromkeys(CONFLICT_METRICS), "wrong_verdicts": {}, "false_alarms": []}
     refused = was_refused(result)
     facts_missing = missing_facts(result["answer"], question["expected_facts"])
     sources_missing = missing_sources(passing_chunks, question["expected_sources"])
@@ -76,15 +122,21 @@ def score_question(question: dict, result: dict | None, passing_chunks: list[dic
         "sources": not sources_missing if question["expected_sources"] else None,
         "missing_facts": facts_missing,
         "missing_sources": sources_missing,
+        **conflict_scores(question, result["conflicts"]),
     }
 
 
 def applies(question: dict, metric: str) -> bool:
-    """Whether a metric is scored for a question, decided by its labels alone."""
+    """Whether a metric is scored for a question, decided by its labels alone. For no_false_alarm, the group's name
+    is the label: no_conflict_expected says that no conflict is."""
     if metric == "facts":
         return bool(question["expected_facts"])
     if metric == "sources":
         return bool(question["expected_sources"])
+    if metric in ("conflict_topic", "conflict_floor", "conflict_verdicts"):
+        return "expected_conflict" in question
+    if metric == "no_false_alarm":
+        return "expected_conflict" in question or question["group"] == "no_conflict_expected"
     return True
 
 

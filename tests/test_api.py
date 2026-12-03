@@ -714,6 +714,7 @@ def test_an_answered_question_is_audited_with_the_chunk_it_used_and_its_state(st
     assert entry["chunks"] == [{"chunk_id": POLICY_ID, "source": "policy.txt",
                                 "content_hash": content_hash(POLICY_TEXT), "distance": 0.785,
                                 "approved": True, "review_date": FAR_AHEAD}]
+    assert (answered["conflicts"], entry["conflicts"]) == ([], [])  # one source: nothing to compare (P2.4)
     assert entry["timestamp"].endswith("+00:00")
 
 
@@ -748,6 +749,40 @@ def test_approve_revoke_retire_and_reinstate_each_change_the_next_answer_without
     assert (back["tier"], back["reason"], back["sources"]) == ("BRONZE", "source not approved: policy.txt",
                                                                first["sources"])  # back, and unapproved
     assert stored_client.app.state.collection is index
+
+
+LAW_TEXT = ("Art. 33 GDPR\nNotification of a personal data breach\n1. The controller shall notify the supervisory "
+            "authority not later than 72 hours after having become aware of it.")
+LAW_CLAIM = {"chunk": 0, "quote": "The controller shall notify the supervisory authority not later than 72 hours after "
+                                  "having become aware of it",
+             "topic": "breach_notification", "obligation": "Notify the authority of a breach",
+             "recipient": "the supervisory authority", "value": 72, "unit": "hours"}
+
+
+def test_a_question_whose_sources_disagree_returns_and_audits_the_gap_and_a_revocation_changes_it(stored_client):
+    """P2.4 from end to end: each upload's claims extracted (the model faked), both approved, then two questions."""
+    for name, content, claim, doc_type in [("law.txt", LAW_TEXT, LAW_CLAIM, "regulation"),
+                                            ("policy.txt", BREACH_TEXT, BREACH_CLAIM, "internal_policy")]:
+        stored_client.app.state.client = fake_gemini(lambda request, claim=claim: reply_with_claims([claim]))
+        assert upload(stored_client, name, content.encode(), review_date=FAR_AHEAD, doc_type=doc_type).json()[
+            "obligations"] == 1
+        assert stored_client.post(f"/documents/{name}/approve", headers=AS_RAJ).status_code == 200
+    stored_client.app.state.client = fake_gemini(lambda request: reply_with("Within 72 hours."))
+
+    def ask() -> dict:
+        return stored_client.post("/query", json={"question": "How fast must a breach be reported?"}).json()
+
+    answered = ask()
+    [report] = answered["conflicts"]
+    assert (report["topic"], report["status"], report["floor"]["source"], report["floor"]["hours"]) == (
+        "breach_notification", "GAP", "law.txt", 72)
+    assert [(policy["source"], policy["verdict"]) for policy in report["policies"]] == [("policy.txt", "gap")]
+    assert answered["tier"] == "GOLD"  # both approved and current: the gap is about the sources, not the answer
+    assert stored_client.get("/audit").json()["entries"][0]["conflicts"] == answered["conflicts"]
+
+    stored_client.post("/documents/law.txt/unapprove", headers=AS_RAJ)  # no restart: read again on the next question
+    [report] = ask()["conflicts"]
+    assert (report["status"], report["floor"]) == ("NO_FLOOR", None)  # a revoked regulation sets no floor
 
 
 def store_retired(filename: str, content: str | None) -> None:

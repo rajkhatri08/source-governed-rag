@@ -29,29 +29,41 @@ DRAFT_TEXT = "Section 3. AI-system breaches are reported to the supervisory auth
 
 
 class Documents:
-    """Stands in for the documents table: each document's governance by filename, and every read made of it.
+    """Stands in for the documents and obligations tables: each document's governance by filename, each chunk's stored
+    claims by chunk id (P2.4), and every read made of them.
 
-    A test changes a document's state by changing `rows`, as an approve, a revoke or a retire changes its row.
+    A test changes a document's state by changing `rows`, as an approve, a revoke or a retire changes its row. No chunk
+    has a claim unless a test stores some in `claims`.
     """
 
     def __init__(self):
         self.rows = {
-            "gdpr_ch3.txt": {"approved": True, "retired": False, "review_date": "2027-05-25"},
-            "retention_policy_v1.txt": {"approved": True, "retired": False, "review_date": "2023-01-15"},  # past
-            "draft_ai_policy.txt": {"approved": False, "retired": False, "review_date": "2027-12-31"},
+            "gdpr_ch3.txt": {"approved": True, "retired": False, "review_date": "2027-05-25", "doc_type": "regulation"},
+            "retention_policy_v1.txt": {"approved": True, "retired": False, "review_date": "2023-01-15",  # past
+                                        "doc_type": "internal_policy"},
+            "draft_ai_policy.txt": {"approved": False, "retired": False, "review_date": "2027-12-31",
+                                    "doc_type": "internal_policy"},
         }
+        self.claims = {}
         self.reads = []
+        self.claim_reads = []
 
     def read_governance(self, filenames: list[str]) -> dict[str, dict]:
         self.reads.append(filenames)
         return {name: dict(self.rows[name]) for name in filenames if name in self.rows}
 
+    def read_chunk_obligations(self, chunk_ids: list[str], version: str) -> dict[str, list[dict]]:
+        self.claim_reads.append((chunk_ids, version))
+        return {chunk_id: [dict(claim) for claim in self.claims[chunk_id]] for chunk_id in chunk_ids
+                if chunk_id in self.claims}
+
 
 @pytest.fixture(autouse=True)
 def documents(monkeypatch) -> Documents:
-    """Replaces the governance read in every test here: no database."""
+    """Replaces the governance read and the claims read in every test here: no database."""
     table = Documents()
     monkeypatch.setattr(pipeline, "read_governance", table.read_governance)
+    monkeypatch.setattr(pipeline, "read_chunk_obligations", table.read_chunk_obligations)
     return table
 
 
@@ -88,9 +100,10 @@ def test_with_no_chunk_under_the_cutoff_the_model_is_not_asked_and_no_distance_i
     assert result["refused"] is True
     assert result["timings_ms"]["generation"] is None  # not 0: the model wasn't asked
     assert result["timings_ms"]["governance"] is None  # nothing to read governance for
-    assert documents.reads == []
+    assert (result["conflicts"], result["timings_ms"]["conflicts"]) == ([], None)  # nor claims to compare
+    assert (documents.reads, documents.claim_reads) == ([], [])
     assert logged == [{"answer": "No sufficiently relevant source found.", "tier": "BRONZE",
-                       "reason": "no relevant source in the corpus", "chunks": [], "warnings": []}]
+                       "reason": "no relevant source in the corpus", "chunks": [], "warnings": [], "conflicts": []}]
 
 
 def test_the_audit_row_names_exactly_the_chunks_that_passed_the_filter_with_the_state_used(logged):
@@ -170,6 +183,7 @@ def test_if_every_passing_chunk_is_from_a_retired_document_the_model_is_not_aske
     assert (result["tier"], result["reason"], result["sources"]) == ("BRONZE", "no relevant source in the corpus", [])
     assert result["timings_ms"]["generation"] is None
     assert isinstance(result["timings_ms"]["governance"], int)  # the read was made
+    assert (result["conflicts"], result["timings_ms"]["conflicts"], documents.claim_reads) == ([], None, [])
     assert logged[0]["chunks"] == []
 
 
@@ -225,7 +239,7 @@ def test_timings_cover_each_step_in_whole_milliseconds(logged):
     result = pipeline.answer_question("How fast must a breach be reported?", collection, None, today=TODAY,
                                       generate=answers("Within 72 hours."))
     timings = result["timings_ms"]
-    assert list(timings) == ["retrieval", "governance", "generation", "audit_write", "total"]
+    assert list(timings) == ["retrieval", "governance", "conflicts", "generation", "audit_write", "total"]
     assert all(isinstance(ms, int) and ms >= 0 for ms in timings.values())
 
 
@@ -263,6 +277,105 @@ def test_a_bug_while_answering_is_not_reported_as_model_unavailable(logged):
         pipeline.answer_question("How fast must a breach be reported?", collection, None, today=TODAY,
                                  generate=broken)
     assert logged == []
+
+
+# Conflicts (P2.4): the stored claims of the chunks an answer may use, compared by govern.compare_obligations.
+
+# Claims as read_chunk_obligations gives them
+GDPR_72_HOURS = {"topic": "breach_notification", "obligation": "Notify the supervisory authority of a breach",
+                 "recipient": "the supervisory authority", "value": 72, "unit": "hours", "hours": 72,
+                 "quote": "not later than 72 hours after"}
+GDPR_UNDUE_DELAY = {**GDPR_72_HOURS, "value": None, "unit": None, "hours": None, "quote": "without undue delay"}
+RETENTION_30_DAYS = {"topic": "breach_notification", "obligation": "Notify the DPO of a breach",
+                     "recipient": "Data Protection Officer", "value": 30, "unit": "days", "hours": 720,
+                     "quote": "The Data Protection Officer must be notified within 30 days of discovery"}
+
+
+def breach_sources() -> FakeCollection:
+    """GDPR's Art. 33 and the retention policy's breach section, both under the cutoff."""
+    return FakeCollection([(TEXTS[0], IDS[0], 0.743, METAS[0]),
+                           (RETENTION_TEXTS[1], RETENTION_IDS[1], 0.818, RETENTION_METAS[1])])
+
+
+def ask_about_breaches(collection: FakeCollection, generate=answers("Within 72 hours.")) -> dict:
+    return pipeline.answer_question("How fast must a breach be reported?", collection, None, today=TODAY,
+                                    generate=generate)
+
+
+def test_sources_that_disagree_give_a_report_beside_the_tier_and_the_same_one_in_the_audit_row(logged, documents):
+    documents.claims = {IDS[0]: [GDPR_72_HOURS], RETENTION_IDS[1]: [RETENTION_30_DAYS]}
+    result = ask_about_breaches(breach_sources())
+    [report] = result["conflicts"]
+    assert (report["topic"], report["status"]) == ("breach_notification", "GAP")
+    assert (report["floor"]["source"], report["floor"]["chunk_id"], report["floor"]["hours"]) == (
+        "gdpr_ch3.txt", IDS[0], 72)
+    assert [(policy["source"], policy["governance"], policy["verdict"]) for policy in report["policies"]] == [
+        ("retention_policy_v1.txt", "review_overdue", "gap")]
+    assert logged[0]["conflicts"] == result["conflicts"]
+    assert isinstance(result["timings_ms"]["conflicts"], int)
+
+
+def test_conflicts_never_change_the_tier_its_reason_or_the_warnings(logged, documents):
+    without_claims = ask_about_breaches(breach_sources())
+    documents.claims = {IDS[0]: [GDPR_72_HOURS], RETENTION_IDS[1]: [RETENTION_30_DAYS]}
+    with_claims = ask_about_breaches(breach_sources())
+    assert (without_claims["conflicts"], [report["status"] for report in with_claims["conflicts"]]) == ([], ["GAP"])
+    assert (with_claims["tier"], with_claims["reason"], with_claims["warnings"]) == (
+        without_claims["tier"], without_claims["reason"], without_claims["warnings"])
+    assert with_claims["tier"] == "SILVER"  # from the retention policy's review date, not from its gap
+
+
+def test_claims_are_read_once_from_the_current_extractor_for_the_chunks_the_answer_may_use_only(logged, documents):
+    documents.rows["retention_policy_v1.txt"]["retired"] = True  # its chunk is still in the index
+    collection = FakeCollection([(TEXTS[0], IDS[0], 0.785, METAS[0]),
+                                 (RETENTION_TEXTS[1], RETENTION_IDS[1], 0.9, RETENTION_METAS[1]),
+                                 (DRAFT_TEXT, DRAFT_ID, RELEVANCE_CUTOFF, DRAFT_META)])
+    ask_about_breaches(collection)
+    # Not the retired document's chunk, and not the draft's, exactly at the cutoff: one filter, applied once
+    assert documents.claim_reads == [([IDS[0]], EXTRACTOR_VERSION)]
+
+
+def test_a_refused_answer_still_carries_the_conflicts_of_its_sources(logged, documents):
+    documents.claims = {IDS[0]: [GDPR_72_HOURS], RETENTION_IDS[1]: [RETENTION_30_DAYS]}
+    result = ask_about_breaches(breach_sources(), generate=answers("NO_ANSWER_IN_CONTEXT"))
+    assert result["refused"] is True
+    assert [report["status"] for report in result["conflicts"]] == ["GAP"]  # the sources disagree all the same
+
+
+def test_only_a_document_whose_type_is_regulation_sets_the_floor(logged, documents):
+    documents.claims = {IDS[0]: [GDPR_72_HOURS], RETENTION_IDS[1]: [RETENTION_30_DAYS]}
+    documents.rows["gdpr_ch3.txt"]["doc_type"] = "internal_policy"  # as if it had never been made a regulation
+    [report] = ask_about_breaches(breach_sources())["conflicts"]
+    assert (report["floor"], report["regulations"], report["status"]) == (None, [], "POLICY_CONFLICT")
+
+
+def test_if_the_claims_cant_be_read_the_model_is_not_asked_and_nothing_is_audited(logged, monkeypatch):
+    def unreachable(chunk_ids, version):
+        raise OperationalError("SELECT ...", {}, Exception("connection refused"))
+
+    monkeypatch.setattr(pipeline, "read_chunk_obligations", unreachable)
+    with pytest.raises(OperationalError):  # the API's 500, rather than an answer that claims nothing disagrees
+        ask_about_breaches(breach_sources(), generate=no_model)
+    assert logged == []
+
+
+def test_the_claims_compared_follow_retrieval_order_each_with_its_chunks_source_and_id():
+    chunks = [{"chunk_id": RETENTION_IDS[1], "source": "retention_policy_v1.txt"},
+              {"chunk_id": IDS[0], "source": "gdpr_ch3.txt"}, {"chunk_id": IDS[1], "source": "gdpr_ch3.txt"}]
+    stored = {IDS[0]: [GDPR_UNDUE_DELAY, GDPR_72_HOURS], RETENTION_IDS[1]: [RETENTION_30_DAYS]}
+    assert pipeline.chunk_claims(chunks, stored) == [  # IDS[1] has no claim
+        {"source": "retention_policy_v1.txt", "chunk_id": RETENTION_IDS[1], **RETENTION_30_DAYS},
+        {"source": "gdpr_ch3.txt", "chunk_id": IDS[0], **GDPR_UNDUE_DELAY},
+        {"source": "gdpr_ch3.txt", "chunk_id": IDS[0], **GDPR_72_HOURS}]
+
+
+def test_the_log_line_gives_each_topics_status_and_never_a_quote(logged, documents, caplog):
+    documents.claims = {IDS[0]: [GDPR_72_HOURS], RETENTION_IDS[1]: [RETENTION_30_DAYS]}
+    with caplog.at_level(logging.INFO, logger="pipeline"):
+        ask_about_breaches(breach_sources())
+    [line] = [record.getMessage() for record in caplog.records if record.getMessage().startswith("answered:")]
+    assert ", conflicts {'breach_notification': 'GAP'}, timings_ms {" in line
+    assert GDPR_72_HOURS["quote"] not in line and RETENTION_30_DAYS["quote"] not in line
 
 
 def times_out(request: httpx.Request):

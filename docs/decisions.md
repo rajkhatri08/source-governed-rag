@@ -1663,3 +1663,84 @@ Commits: the P2.3 commit, backend only. No migration, no model call.
   - every source treated as a regulation.
   - **The recipient rule, three ways:** recipients never differing, a leading "the" not dropped, the floor's recipient never named. Each made tests fail.
 - **Read by hand:** the reports for all 21 claims.
+
+## 4 Dec 2026 · P2.4: conflicts in /query and the audit row, scored on the frozen conflict labels
+
+Commits: the P2.4 commit, backend only. Migration 0008. No model call.
+
+**Context.** P2.3's `govern.compare_obligations` decides where an answer's sources disagree, but nothing called it. The point of Phase 2 is that a reader sees, beside the answer, which regulation sets the floor and which policy falls short of it. And the audit trail must record what was shown, as it records the tier.
+
+**Decision.**
+- **One more query per question, after the governance read and before the model.**
+  - **The read:** `db.read_chunk_obligations(chunk_ids, version)` reads the stored claims of the governed chunks only (one filter, applied once), from the current `EXTRACTOR_VERSION`. It's one query on the `ix_obligations_chunk_id` index.
+  - **The claims:** `pipeline.chunk_claims` puts them in retrieval order, each with its chunk's `source` and `chunk_id`.
+  - **The comparison:** `compare_obligations` compares them under `read_governance`'s states, which now include `doc_type`.
+- **`/query` returns `conflicts` beside `tier`:** the reports as the comparison writes them, `[]` when nothing passed or nothing was compared. The tier rules, the warnings, the prompt and what the model is sent are unchanged.
+  - **A refused answer keeps its sources' conflicts.** The refusal judges the answer, and the conflicts describe the sources.
+- **If the claims can't be read,** the question fails (500) before the model is asked, and nothing is audited, as for the governance read. An empty list would claim that nothing disagreed.
+- **`timings_ms.conflicts`** is the read plus the comparison. The INFO `answered:` line gives each topic's status, never a quote.
+- **Migration 0008, `audit_log.conflicts`:** Text holding JSON, nullable. `[]` means compared and none found; `null` means a row from before P2.4. `new_audit_entry` and `log_query_db` require it.
+- **The eval database's claims** come from the committed results of P2.2's measurement, run 1.
+  - **One loader:** `evals/eval_claims.py`, shared with `tests/test_comparison.py`, so the tests and the eval compare the same claims.
+  - **The seed:**
+    - stops unless their extractor version is the current one;
+    - checks every claim again with `extract.verify_claims` against the stored text, and stops unless all pass unchanged;
+    - stores them with the app's own `obligation_rows` and `save_obligations`, then reads them back.
+  - **The eval runner** stops if a document lacks the current extractor's claims.
+- **Raj's calls (3 Dec), before the run:**
+  - **A false alarm** is an alarm (GAP, UNCERTAIN or POLICY_CONFLICT) on a topic the question's labels don't expect. It is scored on the `conflict` and `no_conflict_expected` groups, 10 questions.
+  - **Verdicts are scored per question:** every labelled policy must have its labelled verdict.
+
+  Both were the stricter option, chosen with the retrieval-only prediction in view; the write-up records it.
+
+**Alternatives considered.**
+- **Joining `obligations` to `documents` for the filename** (P2.3's note). Each claim instead takes its source from its chunk, the exact name governance was read for: one table, the same result.
+- **Checking each claim's full chunk hash** as well as its chunk id. The id already ends with 12 hex characters of the text's SHA-256, and holds the filename and chunk number. A claim therefore can't attach to other text by accident.
+- **Computing conflicts after the model, or only when it answers.** That would make the conflicts depend on the answer. They're the sources' property, and reading them first means a failure costs no model call.
+- **An empty `conflicts` when the claims can't be read.** That would claim no conflict where nothing was checked.
+- **Seeding the eval database by a live extraction.** Its scores would then change with each seeding.
+- **Scoring false alarms only on `no_conflict_expected`:** 4/4. The off-topic breach GAP under an access question would then go unscored.
+- **Scoring each labelled verdict separately:** 4/8 instead of 2/6.
+- **The floor's heading ("Art. 33 GDPR") on each claim, for P2.5's card.** Left to P2.5. A reliable rule needs the chunker's heading patterns: a short article has no " | ", and a packed chunk has no heading.
+
+**Consequences and limitations.**
+- **Retrieval decides what is compared.**
+  - **The breach questions:** the draft's breach section isn't among their top 5 chunks.
+  - **conflict-05:** Art. 12(3) misses the cutoff (1.289).
+  - **conflict-06:** no chunk passes (the closest at 1.204).
+
+  Verdicts are 2/6 for these reasons alone.
+- **The comparison doesn't know the question.** Two access questions also get a breach GAP, because the retention policy's breach section passes the cutoff beside its access section: v2-conflict-04 (scored) and v2-paraphrase-06 (unscored).
+- **A refused answer can show a GAP:** v2-out_of_corpus_hard-01. That is true of its sources; P2.5 decides how it reads.
+- **One more round trip per question:** 1–3 ms locally. On Render, it is unmeasured until Ship 3, and probably near the governance read's 5–8 ms. Replies and audit rows grow by the reports' quotes, a few KB.
+- **Claims attach by chunk id.** If the chunker changes, a document's stored claims match no indexed chunk, and its conflicts vanish while its status stays `done`, until `EXTRACTOR_VERSION` is bumped and `extract_all.py` re-runs. No chunker change is planned. For the eval database, the seed's re-check and the new test in `test_comparison.py` catch it.
+- **Ship 3's order:** Neon must reach 0008 (with 0006 and 0007, one `alembic upgrade head`) before the backend deploys. Otherwise every `/query` and `/audit` returns 500. The backend running now ignores the new column.
+
+**How it was verified.**
+- **pytest:** 539 passed (511 before), locally against `compliance_test`. The new tests cover:
+  - the pipeline: the GAP in the reply and the audit row, the tier unchanged, the claims read once for the governed chunks only, a refused answer, `doc_type`, a failed read, order, the log line;
+  - the audit row and its round trip;
+  - `read_governance`'s type and `read_chunk_obligations`;
+  - the app end to end: upload, extraction faked, approve, query, `/audit`, then a revocation;
+  - the four metrics, against the frozen labels;
+  - the committed claims checked again against today's seed text.
+- **Migrations:** local `compliance`, `compliance_eval` and `compliance_test` are at 0008, with `alembic check` clean on each.
+- **The eval** (`evals/results/2026-12-04-p2.4.json`, [docs/eval/conflicts.md](eval/conflicts.md)):
+  - topic 4/6, floor 4/6, verdicts 2/6, no false alarm 9/10, against the baseline's 0, 0, 0 and a trivial 10/10;
+  - exactly the prediction made before the run;
+  - every answer metric and answer field identical to Ship 2.2's, question by question;
+  - 0 model calls.
+- **The seed:** stored 11, 3 and 2 claims, and stored nothing on a second run.
+- **Broken on purpose, in memory, without changing a file.** Each break made tests fail:
+  - claims read for every retrieved chunk (1 test);
+  - conflicts computed after the model (1);
+  - the audit row given no conflicts (2);
+  - `doc_type` dropped from the governance read (4);
+  - CONSISTENT counted as an alarm (1);
+  - the chunker merging a document's first two chunks (the re-check test, naming `gdpr_ch3.txt`).
+- **Raj's hand checks (4 Dec), on local `compliance` with uvicorn: all five passed.**
+  - the breach question SILVER with one breach GAP, and the log line's status;
+  - the same conflicts in `/audit`, and older rows `null`;
+  - a revoked GDPR giving NO_FLOOR, then GAP again on approval, with no restart;
+  - an off-topic question with `[]`;
+  - the dashboard's Query and Audit pages unchanged.

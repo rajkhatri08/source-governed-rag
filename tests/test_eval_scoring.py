@@ -1,7 +1,9 @@
 import pytest
 
 from evals.eval_db import check_eval_url
-from evals.scoring import cache_key, missing_facts, missing_sources, score_question, summarise, was_refused
+from evals.questions_v2 import ACCESS_CONFLICT, BREACH_CONFLICT, QUESTIONS
+from evals.scoring import (CONFLICT_METRICS, FLOOR_HOURS, applies, cache_key, conflict_scores, missing_facts,
+                           missing_sources, score_question, summarise, was_refused)
 
 QUESTION = {
     "group": "g",
@@ -11,7 +13,7 @@ QUESTION = {
     "expected_tier": "BRONZE",
 }
 ANSWERED = {"answer": "Within 72 hours.", "tier": "BRONZE", "refused": False, "sources": ["chunk_5"],
-            "distances": [0.8]}
+            "distances": [0.8], "conflicts": []}
 ART_33_CHUNK = {"source": "gdpr_ch3.txt", "text": "Art. 33 GDPR\nNotification of a personal data breach"}
 
 
@@ -74,3 +76,89 @@ def test_eval_database_check_refuses_unsafe_urls(url):
 
 def test_eval_database_check_accepts_the_local_eval_database():
     check_eval_url("postgresql://user:password@localhost:5432/compliance_eval")
+
+
+# The conflict metrics (P2.4), with the frozen labels of evals/questions_v2.py
+
+BREACH_QUESTION = {**QUESTION, "group": "conflict", "expected_conflict": BREACH_CONFLICT}
+ACCESS_QUESTION = {**QUESTION, "group": "conflict", "expected_conflict": ACCESS_CONFLICT}
+NO_CONFLICT_QUESTION = {**QUESTION, "group": "no_conflict_expected"}
+OTHER_QUESTION = {**QUESTION, "group": "paraphrase"}
+
+
+def report(topic: str, status: str, floor_hours: int | None, verdicts: dict) -> dict:
+    """A report as govern.compare_obligations writes it, cut down to what the scoring reads."""
+    return {"topic": topic, "status": status, "floor": None if floor_hours is None else {"hours": floor_hours},
+            "policies": [{"source": source, "verdict": verdict} for source, verdict in verdicts.items()]}
+
+
+BOTH_VERDICTS = {"retention_policy_v1.txt": "gap", "draft_ai_policy.txt": "not_in_force"}
+BREACH_GAP = report("breach_notification", "GAP", 72, BOTH_VERDICTS)
+ACCESS_GAP = report("data_subject_request", "GAP", 720, BOTH_VERDICTS)
+
+
+def test_the_labelled_topic_floor_and_verdicts_score_on_every_conflict_metric():
+    assert conflict_scores(BREACH_QUESTION, [BREACH_GAP]) == {
+        "conflict_topic": True, "conflict_floor": True, "conflict_verdicts": True, "no_false_alarm": True,
+        "wrong_verdicts": {}, "false_alarms": []}
+
+
+def test_a_policy_the_labels_dont_name_isnt_scored():
+    assert conflict_scores(ACCESS_QUESTION, [ACCESS_GAP])["conflict_verdicts"]  # the draft's verdict is unlabelled
+
+
+def test_without_a_report_on_the_labelled_topic_topic_floor_and_verdicts_are_wrong_never_inapplicable():
+    scores = conflict_scores(BREACH_QUESTION, [])
+    assert [scores[metric] for metric in CONFLICT_METRICS] == [False, False, False, True]
+    assert scores["wrong_verdicts"] == {"retention_policy_v1.txt": None, "draft_ai_policy.txt": None}
+
+
+def test_one_labelled_verdict_missing_or_different_makes_the_question_wrong_and_names_it():
+    # The breach questions as retrieval gives them: the draft's breach section misses the cutoff
+    missing = conflict_scores(BREACH_QUESTION, [report("breach_notification", "GAP", 72,
+                                                        {"retention_policy_v1.txt": "gap"})])
+    assert (missing["conflict_topic"], missing["conflict_floor"], missing["conflict_verdicts"]) == (True, True, False)
+    assert missing["wrong_verdicts"] == {"draft_ai_policy.txt": None}
+    different = conflict_scores(BREACH_QUESTION, [report("breach_notification", "CONSISTENT", 72,
+                                                          {**BOTH_VERDICTS, "retention_policy_v1.txt": "meets"})])
+    assert different["wrong_verdicts"] == {"retention_policy_v1.txt": "meets"}
+
+
+@pytest.mark.parametrize("floor_hours", [24, None])
+def test_another_floor_or_none_is_a_wrong_floor(floor_hours):
+    scores = conflict_scores(BREACH_QUESTION, [report("breach_notification", "GAP", floor_hours, BOTH_VERDICTS)])
+    assert (scores["conflict_topic"], scores["conflict_floor"]) == (True, False)
+
+
+def test_an_alarm_on_another_topic_is_a_false_alarm_and_the_labelled_topics_own_gap_isnt():
+    assert conflict_scores(ACCESS_QUESTION, [ACCESS_GAP])["no_false_alarm"]
+    scores = conflict_scores(ACCESS_QUESTION, [ACCESS_GAP, BREACH_GAP])  # as v2-conflict-04's retrieval gives it
+    assert (scores["no_false_alarm"], scores["false_alarms"]) == (False, ["breach_notification"])
+    assert scores["conflict_verdicts"]  # the labelled topic itself is still right
+
+
+@pytest.mark.parametrize("status, alarm", [("GAP", True), ("UNCERTAIN", True), ("POLICY_CONFLICT", True),
+                                           ("CONSISTENT", False), ("NO_FLOOR", False)])
+def test_where_no_conflict_is_expected_any_alarm_is_false_but_a_report_that_only_informs_isnt(status, alarm):
+    scores = conflict_scores(NO_CONFLICT_QUESTION, [report("data_subject_request", status, 720, {})])
+    assert scores["no_false_alarm"] is not alarm
+
+
+def test_the_conflict_metrics_apply_only_where_the_labels_say_what_to_expect():
+    assert [applies(BREACH_QUESTION, metric) for metric in CONFLICT_METRICS] == [True, True, True, True]
+    assert [applies(NO_CONFLICT_QUESTION, metric) for metric in CONFLICT_METRICS] == [False, False, False, True]
+    assert [applies(OTHER_QUESTION, metric) for metric in CONFLICT_METRICS] == [False, False, False, False]
+    # A breach question in another group raises its GAP unscored: its labels predate conflicts
+    assert conflict_scores(OTHER_QUESTION, [BREACH_GAP]) == {**dict.fromkeys(CONFLICT_METRICS),
+                                                            "wrong_verdicts": {}, "false_alarms": []}
+
+
+def test_a_failed_question_scores_no_conflict_metric_and_stays_in_their_denominator():
+    answered = {**ANSWERED, "conflicts": [BREACH_GAP]}
+    rows = [{**BREACH_QUESTION, "scores": score_question(BREACH_QUESTION, None, [])},
+            {**BREACH_QUESTION, "scores": score_question(BREACH_QUESTION, answered, [ART_33_CHUNK])}]
+    assert summarise(rows)["conflict"]["conflict_topic"] == {"correct": 1, "wrong": 0, "failed": 1, "n": 2}
+
+
+def test_every_floor_the_frozen_labels_name_has_its_hours():
+    assert {q["expected_conflict"]["floor"] for q in QUESTIONS if "expected_conflict" in q} <= FLOOR_HOURS.keys()

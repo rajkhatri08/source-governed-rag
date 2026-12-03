@@ -116,8 +116,8 @@ def test_governance_is_read_for_the_named_documents_only_as_postgres_holds_it_no
     store()
     store("other.txt")
     db.set_approved("other.txt", True, actor="raj")
-    assert db.read_governance(["other.txt", "missing.txt"]) == {
-        "other.txt": {"approved": True, "retired": False, "review_date": "2027-01-15"}}  # no row: left out
+    assert db.read_governance(["other.txt", "missing.txt"]) == {  # no row: left out
+        "other.txt": {"approved": True, "retired": False, "review_date": "2027-01-15", "doc_type": "internal_policy"}}
 
 
 def test_a_null_approval_retirement_or_review_date_is_read_as_none(database):
@@ -126,7 +126,9 @@ def test_a_null_approval_retirement_or_review_date_is_read_as_none(database):
     session.add(db.Document(filename="old.txt", approved=null(), retired=null(), review_date=None))
     session.commit()
     session.close()
-    assert db.read_governance(["old.txt"]) == {"old.txt": {"approved": None, "retired": None, "review_date": None}}
+    # The type can't be NULL: a row inserted without it, as the code before P2.1 inserts, gets the server default
+    assert db.read_governance(["old.txt"]) == {"old.txt": {"approved": None, "retired": None, "review_date": None,
+                                                           "doc_type": "internal_policy"}}
 
 
 def test_a_document_is_read_with_its_id_retirement_and_text(database):
@@ -151,7 +153,7 @@ def test_a_reinstated_document_is_active_again_and_unapproved_even_if_it_was_app
     db.retire_document("policy.txt", actor="raj")
     db.reinstate_document(document_id, [], actor="raj")
     assert db.read_governance(["policy.txt"]) == {
-        "policy.txt": {"approved": False, "retired": False, "review_date": "2027-01-15"}}
+        "policy.txt": {"approved": False, "retired": False, "review_date": "2027-01-15", "doc_type": "internal_policy"}}
 
 
 def test_reinstating_stores_only_the_vectors_not_already_stored(database):
@@ -285,15 +287,19 @@ def test_postgres_itself_refuses_to_change_or_remove_a_governance_event(database
 def test_the_audit_log_reads_back_newest_first_in_utc_with_no_distance_when_nothing_passed(database):
     chunk = {"chunk_id": make_chunk_id("policy.txt", 1, TEXTS[1]), "source": "policy.txt",
              "content_hash": content_hash(TEXTS[1]), "distance": 0.785}
+    conflict = {"topic": "breach_notification", "status": "NO_FLOOR",
+                "reason": "No regulation in force sets a floor for this topic.", "floor": None, "regulations": [],
+                "policies": [{"source": "policy.txt", "verdict": "no_floor"}]}
     db.log_query_db("How fast must a breach be reported?", answer="Within 72 hours.", tier="SILVER",
                     reason="source past review date: policy.txt", chunks=[chunk],
-                    warnings=["expired source: policy.txt"])
+                    warnings=["expired source: policy.txt"], conflicts=[conflict])
     db.log_query_db("Who is our DPO?", answer="No sufficiently relevant source found.", tier="BRONZE",
-                    reason="no relevant source in the corpus", chunks=[], warnings=[])
+                    reason="no relevant source in the corpus", chunks=[], warnings=[], conflicts=[])
     newest, older = db.read_log_db()
-    assert (newest["question"], newest["top_distance"], newest["chunks"]) == ("Who is our DPO?", None, [])
-    assert (older["top_distance"], older["chunks"], older["warnings"]) == (
-        0.785, [chunk], ["expired source: policy.txt"])
+    assert (newest["question"], newest["top_distance"], newest["chunks"], newest["conflicts"]) == (
+        "Who is our DPO?", None, [], [])
+    assert (older["top_distance"], older["chunks"], older["warnings"], older["conflicts"]) == (
+        0.785, [chunk], ["expired source: policy.txt"], [conflict])
     assert older["timestamp"].endswith("+00:00")
 
 
@@ -388,3 +394,19 @@ def test_obligations_are_read_by_extractor_version_and_leave_with_their_document
     assert db.read_obligations("nothing.txt", "1") is None
     db.delete_document(document_id)  # the clean-up after a failed upload
     assert database.execute(text("SELECT count(*) FROM obligations")).scalar() == 0
+
+
+def test_the_obligations_of_the_named_chunks_are_read_by_chunk_for_one_extractor_version(database):
+    """What answer_question reads for every question (P2.4): one query, for the chunks the answer may use."""
+    document_id = store()
+    store("other.txt")
+    first, second = (make_chunk_id("policy.txt", index, chunk) for index, chunk in enumerate(TEXTS))
+    db.save_obligations(document_id, [obligation(value=24, hours=24, quote="Report within 24 hours.")], "0")
+    escalation = obligation(topic="incident_escalation", obligation="Escalate an incident", recipient="the DPO")
+    db.save_obligations(document_id, [obligation(), escalation], "1")  # a new version; the old rows stay
+    claims = db.read_chunk_obligations([first, second, "unknown.txt::0::000000000000"], "1")
+    assert list(claims) == [second]  # the first chunk has none, and an unknown chunk is left out
+    assert claims[second] == [{key: value for key, value in row.items() if key not in ("chunk_id", "chunk_hash")}
+                              for row in (obligation(), escalation)]  # in the order stored
+    assert [claim["value"] for claim in db.read_chunk_obligations([second], "0")[second]] == [24]
+    assert db.read_chunk_obligations([make_chunk_id("other.txt", 1, TEXTS[1])], "1") == {}  # another document

@@ -1,7 +1,8 @@
 """The comparison of an answer's obligations (govern.compare_obligations, P2.3): pure, no model, no database.
 
 The corpus cases use the claims P2.2 actually extracted from the seed documents (run 1 of its measurement), under the
-eval database's fixed governance. The synthetic cases build their own claims.
+eval database's fixed governance: from P2.4, the very claims the eval database is seeded with (evals/eval_claims.py).
+The synthetic cases build their own claims.
 """
 import copy
 import json
@@ -10,15 +11,18 @@ from pathlib import Path
 
 import pytest
 
+from evals.eval_claims import committed_claims
 from evals.questions_v2 import ACCESS_CONFLICT, AUTOMATED_CONFLICT, BREACH_CONFLICT
-from extract import hours_for
+from evals.scoring import FLOOR_HOURS
+from extract import hours_for, verify_claims
 from govern import compare_obligations, recipient_name
+from ingest import chunk_document
+from upload import extract_text
 
 TODAY = date(2026, 11, 18)  # the eval's fixed date
 FUTURE = "2027-12-31"
 PAST = "2023-01-15"
-RESULTS = Path(__file__).resolve().parent.parent / "evals/results/2026-12-01-extraction-p2.2.json"
-LABELLED_FLOOR_HOURS = {"72 hours": 72, "one month": 720}  # the floors evals/questions_v2.py names, in hours
+DOCUMENTS = Path(__file__).resolve().parent.parent / "documents"
 
 
 def state(approved=True, review_date=FUTURE, doc_type="internal_policy", retired=False) -> dict:
@@ -39,16 +43,25 @@ EVAL_GOVERNANCE = {
 
 
 def extracted_claims() -> list[dict]:
-    """Every claim P2.2 kept from the five seed documents (run 1), each with its source, as P2.4 will load them.
+    """Every claim P2.2 kept from the five seed documents (run 1), each with its source, as answer_question loads them.
 
     The chunk id here is the filename and the chunk number: the comparison only carries it.
     """
-    run = json.loads(RESULTS.read_text())["runs"][0]
-    return [{"source": document["filename"], "chunk_id": f"{document['filename']}::{claim['chunk']}", **claim}
-            for document in run["documents"] for claim in document["accepted"]]
+    _, claims_by_document = committed_claims()
+    return [{"source": filename, "chunk_id": f"{filename}::{claim['chunk']}", **claim}
+            for filename, claims in claims_by_document.items() for claim in claims]
 
 
 CLAIMS = extracted_claims()
+
+
+def test_the_committed_claims_still_pass_every_check_unchanged_against_the_seed_documents_text():
+    """The eval database is seeded with them (P2.4), pinned to chunks by number. If a seed document, the chunker or a
+    rule changed, a claim could point at the wrong text: CI says so before anyone seeds."""
+    _, claims_by_document = committed_claims()
+    for filename, claims in claims_by_document.items():
+        chunks = chunk_document(extract_text(filename, (DOCUMENTS / filename).read_bytes()))
+        assert verify_claims(claims, chunks) == (claims, []), filename
 
 
 def from_chunks(*wanted: tuple[str, int]) -> list[dict]:
@@ -127,7 +140,7 @@ def test_the_reports_agree_with_the_evals_frozen_conflict_labels(label, chunks):
     """Topic, floor and each labelled policy's verdict, on the chunks of each label's expected sources."""
     report = compared(from_chunks(*chunks), EVAL_GOVERNANCE)
     assert report["topic"] == label["topic"]
-    assert report["floor"]["hours"] == LABELLED_FLOOR_HOURS[label["floor"]]
+    assert report["floor"]["hours"] == FLOOR_HOURS[label["floor"]]
     assert verdicts(report) == label["verdicts"]
 
 

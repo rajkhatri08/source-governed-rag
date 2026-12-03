@@ -12,11 +12,12 @@ from google import genai
 from google.genai import errors, types
 from sqlalchemy.exc import SQLAlchemyError
 
-from db import log_query_db, mark_extraction_failed, read_governance, read_stored_vectors, save_obligations
+from db import (log_query_db, mark_extraction_failed, read_chunk_obligations, read_governance, read_stored_vectors,
+                save_obligations)
 from extract import (EXTRACTOR_VERSION, ExtractionFailed, call_extractor, claims_from_reply, read_reply,
                      token_counts, verify_claims)
 from generate import generate_answer
-from govern import NO_RELEVANT_SOURCE, RELEVANCE_CUTOFF, classify, is_refusal, source_warnings
+from govern import NO_RELEVANT_SOURCE, RELEVANCE_CUTOFF, classify, compare_obligations, is_refusal, source_warnings
 from ingest import chunk_document
 from retrieve import (EMBEDDING_MODEL, add_to_index, content_hash, embed, embed_question, make_chunk_id,
                       search_by_vector)
@@ -237,15 +238,28 @@ def governed_chunks(chunks: list[dict], states: dict[str, dict]) -> list[dict]:
     return governed
 
 
+def chunk_claims(chunks: list[dict], stored: dict[str, list[dict]]) -> list[dict]:
+    """The stored claims of the chunks an answer may use, in the order the chunks were retrieved, each with its chunk's
+    source and id: what govern.compare_obligations compares (P2.4).
+
+    `stored` is read_chunk_obligations' result for these chunks. A claim takes its source from its chunk: the name
+    governance was read for.
+    """
+    return [{"source": chunk["source"], "chunk_id": chunk["chunk_id"], **claim}
+            for chunk in chunks for claim in stored.get(chunk["chunk_id"], [])]
+
+
 def answer_question(question: str, collection: Collection, client: genai.Client,
                     today: date | None = None, generate: GenerateFunction = generate_answer) -> dict:
     """Answer one question from the chunks that pass the relevance filter, and write its audit row.
 
     Returns the dict /query sends. The passing chunks' governance is read from Postgres for every question, so an
-    approval, a revocation or a retirement counts from the next question. `today` fixes the date for review checks
-    (the eval passes one); `generate` replaces the model call (the eval passes a cached one).
+    approval, a revocation or a retirement counts from the next question. From P2.4 their stored obligations are read
+    too, and compared: `conflicts` says where the sources disagree, beside the tier, which they never change.
+    `today` fixes the date for review checks (the eval passes one); `generate` replaces the model call (the eval
+    passes a cached one).
     Raises ModelUnavailable if the model can't answer right now (see call_model). If Postgres can't be read, its
-    error propagates before the model is asked: no answer without its governance.
+    error propagates before the model is asked: no answer without its governance, or its conflicts.
     """
     started = time.perf_counter()
     # Retrieval in its two steps, timed apart for the log: embedding the question (at its own length), then searching
@@ -261,8 +275,8 @@ def answer_question(question: str, collection: Collection, client: genai.Client,
               for text, chunk_id, distance, meta in zip(all_texts, all_ids, all_distances, all_metas)
               if distance < RELEVANCE_CUTOFF]
     # Milliseconds per step. A step that didn't run stays None: 0 would claim it took no time at all.
-    timings = {"retrieval": ms_since(started), "governance": None, "generation": None, "audit_write": None,
-               "total": None}
+    timings = {"retrieval": ms_since(started), "governance": None, "conflicts": None, "generation": None,
+               "audit_write": None, "total": None}
 
     if chunks:
         # One query, for the documents these chunks come from: each named once, in the order retrieved.
@@ -272,6 +286,12 @@ def answer_question(question: str, collection: Collection, client: genai.Client,
         chunks = governed_chunks(chunks, states)
 
     if chunks:  # checked again: every passing chunk may have come from a retired document
+        # From P2.4, where these chunks' sources disagree: one more query, for their stored claims. Before the model,
+        # as governance is read: if the claims can't be read, the question fails rather than claim that none disagree.
+        conflicts_started = time.perf_counter()
+        stored = read_chunk_obligations([chunk["chunk_id"] for chunk in chunks], EXTRACTOR_VERSION)
+        conflicts = compare_obligations(chunk_claims(chunks, stored), states, today)
+        timings["conflicts"] = ms_since(conflicts_started)
         warnings = source_warnings(chunks, today)
         generation_started = time.perf_counter()
         reply = call_model(generate, client, question, [chunk["text"] for chunk in chunks])  # what the model said
@@ -281,6 +301,7 @@ def answer_question(question: str, collection: Collection, client: genai.Client,
         answer = REFUSAL_ANSWER if refused else reply
         tier, reason = classify(chunks, reply, today)
     else:
+        conflicts = []
         warnings = []
         refused = True
         answer = NO_SOURCE_ANSWER
@@ -292,18 +313,22 @@ def answer_question(question: str, collection: Collection, client: genai.Client,
                      "distance": chunk["distance"], "approved": chunk["approved"], "review_date": chunk["review_date"]}
                     for chunk in chunks]
     write_started = time.perf_counter()
-    log_query_db(question, answer=answer, tier=tier, reason=reason, chunks=audit_chunks, warnings=warnings)
+    log_query_db(question, answer=answer, tier=tier, reason=reason, chunks=audit_chunks, warnings=warnings,
+                 conflicts=conflicts)
     timings["audit_write"] = ms_since(write_started)
     timings["total"] = ms_since(started)
-    # Never the question itself: it may hold personal data.
-    logger.info(f"answered: tier {tier}, refused {refused}, {len(chunks)} chunks, timings_ms {timings}; "
-                f"retrieval: embedding the question {embedding_ms} ms, searching the index {search_ms} ms")
+    # Never the question itself, nor a quote: either may hold personal data. Each topic's status only.
+    statuses = {report["topic"]: report["status"] for report in conflicts}
+    logger.info(f"answered: tier {tier}, refused {refused}, {len(chunks)} chunks, conflicts {statuses}, "
+                f"timings_ms {timings}; retrieval: embedding the question {embedding_ms} ms, searching the index "
+                f"{search_ms} ms")
 
     return {
         "question": question,
         "answer": answer,
         "tier": tier,
         "reason": reason,
+        "conflicts": conflicts,
         "refused": refused,
         "warnings": warnings,
         "sources": [chunk["chunk_id"] for chunk in chunks],

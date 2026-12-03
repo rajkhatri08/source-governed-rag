@@ -17,14 +17,16 @@ from google.genai import errors
 
 from evals.eval_db import use_eval_database
 from evals.questions_v2 import QUESTIONS
-from evals.scoring import METRICS, cache_key, git_state, score_question, sha256_text, summarise
+from evals.scoring import (ANSWER_METRICS, CONFLICT_METRICS, cache_key, git_state, score_question, sha256_text,
+                           summarise)
+from extract import EXTRACTOR_VERSION
 from generate import GENERATION_CONFIG, MODEL, PROMPT_TEMPLATE, generate_answer, new_client
 from govern import RELEVANCE_CUTOFF
 from retrieve import new_index, search
 
 EVAL_HOST = use_eval_database()  # before the two imports below: db.py reads DATABASE_URL on import
 
-from db import read_documents_to_index  # noqa: E402
+from db import read_documents_to_extract, read_documents_to_index  # noqa: E402
 from pipeline import TOP_K, ModelUnavailable, answer_question, index_documents, ms_since  # noqa: E402
 
 EVAL_TODAY = date(2026, 11, 18)  # fixed, so results don't change by themselves when a review date passes
@@ -130,16 +132,21 @@ def run_questions(questions: list[dict], collection, client, generate) -> list[d
     return rows
 
 
-def print_table(summary: dict) -> None:
-    """One row per group, overall last: each metric as correct/n, then the failed questions."""
+def print_table(summary: dict, metrics: list[str]) -> None:
+    """One row per group, overall last: each metric as correct/n, then the failed questions. A group that none of
+    these metrics applies to is left out."""
     names = [name for name in summary if name != "overall"] + ["overall"]
-    print(f"\n{'group':<24}{'n':>4}" + "".join(f"{metric:>10}" for metric in METRICS) + f"{'failed':>8}")
+    widths = [max(10, len(metric) + 2) for metric in metrics]
+    print(f"\n{'group':<24}{'n':>4}" + "".join(f"{metric:>{width}}" for metric, width in zip(metrics, widths))
+          + f"{'failed':>8}")
     for name in names:
         counts = summary[name]
+        if not any(counts[metric]["n"] for metric in metrics):
+            continue
         cells = ""
-        for metric in METRICS:
+        for metric, width in zip(metrics, widths):
             cell = counts[metric]
-            cells += (f"{cell['correct']}/{cell['n']}" if cell["n"] else "-").rjust(10)
+            cells += (f"{cell['correct']}/{cell['n']}" if cell["n"] else "-").rjust(width)
         print(f"{name:<24}{counts['questions']:>4}{cells}{counts['failed']:>8}")
 
 
@@ -166,12 +173,18 @@ def main() -> None:
     indexed, failed = index_documents(collection, read_documents_to_index())
     if failed:
         raise SystemExit(f"eval documents could not be indexed: {failed}")
+    # From P2.4: without its claims, a document would score as raising no conflict, and nothing would say why
+    unextracted = [d["filename"] for d in read_documents_to_extract(EXTRACTOR_VERSION)]
+    if unextracted:
+        raise SystemExit(f"eval documents without extractor {EXTRACTOR_VERSION}'s claims: {unextracted}; "
+                         "run python -m evals.seed_eval_db first")
 
     client = new_client(os.getenv("GOOGLE_API_KEY"))
     generator = CachedGenerator(collection)
     rows = run_questions(QUESTIONS, collection, client, generator.generate)
     summary = summarise(rows)
-    print_table(summary)
+    print_table(summary, ANSWER_METRICS)
+    print_table(summary, CONFLICT_METRICS)
 
     run = {
         "label": args.label,
@@ -182,6 +195,7 @@ def main() -> None:
         "prompt_template_sha256": sha256_text(PROMPT_TEMPLATE),
         "top_k": TOP_K,
         "relevance_cutoff": RELEVANCE_CUTOFF,
+        "extractor_version": EXTRACTOR_VERSION,  # from P2.4: the claims the conflicts were compared from
         "git": git_state(),
         "questions_sha256": sha256_text(QUESTIONS_FILE.read_text()),
         "corpus_sha256": corpus_sha256(collection),
