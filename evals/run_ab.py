@@ -98,9 +98,10 @@ def pair_line(rows: list[dict]) -> str:
     return ", ".join(f"{row['arm']} {took(row)}" for row in rows)
 
 
-def index_of(documents: list[dict]):
-    """A new in-memory index of these documents, from their stored vectors, as startup builds it."""
-    collection = new_index()
+def index_of(documents: list[dict], name: str):
+    """A new in-memory index of these documents, from their stored vectors, as startup builds it. Each index has its
+    own name, so the two live side by side (retrieve.new_index)."""
+    collection = new_index(name)
     _indexed, failed = index_documents(collection, documents)
     if failed:
         raise SystemExit(f"eval documents could not be indexed: {failed}")
@@ -157,8 +158,8 @@ def main() -> None:
 
     print(f"eval database host: {run_eval.EVAL_HOST}")
     documents = read_documents_to_index()
-    collections = {"the 48": index_of([d for d in documents if d["filename"] != FIXTURE]),
-                   "injection": index_of(documents)}
+    collections = {"the 48": index_of([d for d in documents if d["filename"] != FIXTURE], "gdpr"),
+                   "injection": index_of(documents, "gdpr-injection")}
     corpus = {group: run_eval.corpus_sha256(collection) for group, collection in collections.items()}
     for group, path in P3_1_RESULTS.items():
         recorded = json.loads(path.read_text())["run"]["corpus_sha256"]

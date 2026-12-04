@@ -66,17 +66,19 @@ def make_chunk_id(filename: str, index: int, text: str) -> str:
     return f"{filename}::{index}::{content_hash(text)[:12]}"
 
 
-def new_index():
+def new_index(name: str = "gdpr"):
     """A new, empty collection that embeds with EMBEDDER and measures L2 distance.
 
-    One left from earlier in this process (an uvicorn reload) is dropped first.
+    One left from earlier in this process under the same name (an uvicorn reload) is dropped first: every in-memory
+    client in a process shares its collections. A measurement that needs two indexes at once gives the second its own
+    name (evals/run_ab.py, from P3.2); the app has one, under the default.
     """
     client = chromadb.Client()
     try:
-        client.delete_collection("gdpr")
+        client.delete_collection(name)
     except NotFoundError:
         pass
-    return client.create_collection("gdpr", embedding_function=EMBEDDER, configuration={"hnsw": {"space": DISTANCE}})
+    return client.create_collection(name, embedding_function=EMBEDDER, configuration={"hnsw": {"space": DISTANCE}})
 
 
 def search(collection, question, n):

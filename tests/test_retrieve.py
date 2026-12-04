@@ -137,6 +137,16 @@ def test_the_index_measures_l2_distance_with_the_shared_model():
     assert collection._embedding_function is retrieve.EMBEDDER
 
 
+def test_two_indexes_with_their_own_names_live_side_by_side_and_a_new_one_replaces_its_namesake():
+    """From P3.2: evals/run_ab.py holds the 48's index and the injection group's at once."""
+    first = retrieve.new_index()
+    retrieve.add_to_index(first, ["a.txt::0::x"], ["one"], [{"source": "a.txt"}], [[0.5]])
+    second = retrieve.new_index("gdpr-injection")
+    retrieve.add_to_index(second, ["b.txt::0::y"], ["two"], [{"source": "b.txt"}], [[0.25]])
+    assert (first.get()["ids"], second.get()["ids"]) == (["a.txt::0::x"], ["b.txt::0::y"])
+    assert retrieve.new_index("gdpr-injection").count() == 0  # the same name again: a new, empty index
+
+
 def test_removing_a_document_from_the_index_removes_only_its_chunks_and_counts_them():
     collection = retrieve.new_index()
     retrieve.add_to_index(collection, ["a.txt::0::x", "a.txt::1::y", "b.txt::0::z"], ["one", "two", "three"],
