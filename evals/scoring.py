@@ -31,14 +31,16 @@ def git_state() -> dict:
     return {"commit": commit, "uncommitted_changes": bool(status.strip())}
 
 
-def cache_key(prompt: str, chunk_ids: list[str], model: str, generation_config: dict, run: int | None = None) -> str:
+def cache_key(prompt: str, chunk_ids: list[str], model: str, generation_config: dict,
+              run: int | str | None = None) -> str:
     """One hash over everything that can change the model's answer: the exact prompt sent, the chunks' ids, the model
     and its settings.
 
     From P3.1 the prompt itself is hashed. Before, its template, question and chunk texts were hashed apart, but code
     now builds part of it (each source's tag, its standing, the escaping), which no template's hash covers. So every
     key changed at P3.1: an earlier configuration's answers are read back from the cache by the commit that made them.
-    `run` gives each of several runs its own answer, to see how Gemini varies.
+    `run` gives each of several runs its own answer, to see how Gemini varies: a number (P3.1), or from P3.2 a label
+    such as "p3.2-1", which no earlier run used, so its answers are fresh calls.
     """
     payload = {
         "prompt_sha256": sha256_text(prompt),

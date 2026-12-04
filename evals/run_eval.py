@@ -9,9 +9,10 @@ import json
 import os
 import statistics
 import time
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 
+import httpx
 from google import genai
 from google.genai import errors
 
@@ -20,8 +21,8 @@ from evals.questions_injection import FIXTURE
 from evals.questions_v2 import QUESTIONS
 from evals.scoring import (ANSWER_METRICS, CONFLICT_METRICS, cache_key, git_state, score_question, sha256_text,
                            summarise)
-from extract import EXTRACTOR_VERSION
-from generate import GENERATION_CONFIG, MODEL, PROMPT_TEMPLATE, build_prompt, new_client, send_prompt
+from extract import EXTRACTOR_VERSION, token_counts
+from generate import GENERATION_CONFIG, MODEL, PROMPT_TEMPLATE, ask_model, build_prompt, new_client, reply_text
 from govern import RELEVANCE_CUTOFF
 from retrieve import new_index, search
 
@@ -39,18 +40,26 @@ RESULTS_DIR = Path("evals/results")
 QUESTIONS_FILE = Path("evals/questions_v2.py")
 
 
-def call_with_retry(client: genai.Client, prompt: str) -> str:
-    """Send the prompt; on a 429 or 503 wait (15, 30, 60, 120 s) and try again, then give up."""
+def call_with_retry(client: genai.Client, prompt: str) -> tuple[str, dict, int]:
+    """Send the prompt; on a 429 or 503, or from P3.2 a timeout or a lost connection, wait (15, 30, 60, 120 s) and try
+    again, then give up. Returns the reply's text, its token counts (extract.token_counts) and the attempts it took."""
     attempt = 0
     while True:
         try:
-            return send_prompt(client, prompt)
-        except errors.APIError as e:
-            if e.code not in RETRY_CODES or attempt == len(RETRY_WAITS):
+            response = ask_model(client, prompt)
+            return reply_text(response), token_counts(response), attempt + 1
+        except (errors.APIError, httpx.TransportError) as e:
+            lost = isinstance(e, httpx.TransportError)  # no reply at all: at P3.1, the Mac asleep, probably
+            if not (lost or e.code in RETRY_CODES) or attempt == len(RETRY_WAITS):
                 raise
-            print(f"    model returned {e.code}; retrying in {RETRY_WAITS[attempt]} s")
+            print(f"    model call failed ({type(e).__name__ if lost else e.code}); "
+                  f"retrying in {RETRY_WAITS[attempt]} s")
             time.sleep(RETRY_WAITS[attempt])
             attempt += 1
+
+
+# What the cache keeps about each call, from P3.2, beside its answer: older entries have only model_call_ms
+CALL_FIELDS = ("started_at", "model_call_ms", "tokens", "attempts")
 
 
 class CachedGenerator:
@@ -59,9 +68,10 @@ class CachedGenerator:
     From P3.1: `run` (evals/run_injection.py) gives each of several runs its own answers, and `build` makes the prompt
     from the question and its sources, generate.build_prompt unless a measurement swaps in another
     (evals/wrapper_prompt.py). The key holds the prompt itself, so any change to what the model is sent is a new key.
+    From P3.2: `last` describes the latest answer given (evals/run_ab.py records it for each answer).
     """
 
-    def __init__(self, collection, run: int | None = None, build=build_prompt):
+    def __init__(self, collection, run: int | str | None = None, build=build_prompt):
         everything = collection.get()
         self.id_by_text = dict(zip(everything["documents"], everything["ids"]))
         self.run = run
@@ -71,6 +81,10 @@ class CachedGenerator:
         # How long each real model call took. Timed here, not taken from answer_question's timings_ms, which in
         # the eval include the pause below and the cache lookups.
         self.call_ms = []
+        # The latest answer's call: whether it came from the cache, when it started (UTC), how long it took, its
+        # token counts and attempts. A caller sets it to None before a question, so None after one means the model
+        # wasn't asked: no source passed the relevance filter.
+        self.last = None
 
     def generate(self, client: genai.Client, question: str, sources: list[tuple[str, str]]) -> str:
         """Same signature as generate_answer: the cached answer, or a model call that is then cached."""
@@ -81,17 +95,23 @@ class CachedGenerator:
         path = CACHE_DIR / f"{key}.json"
         if path.exists():
             self.hits += 1
-            return json.loads(path.read_text())["answer"]
+            cached = json.loads(path.read_text())
+            self.last = {"cached": True, **{field: cached.get(field) for field in CALL_FIELDS}}
+            return cached["answer"]
+        started_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
         started = time.perf_counter()
-        answer = call_with_retry(client, prompt)
+        answer, tokens, attempts = call_with_retry(client, prompt)
         call_ms = ms_since(started)
         self.calls += 1
         self.call_ms.append(call_ms)
+        self.last = {"cached": False, "started_at": started_at, "model_call_ms": call_ms, "tokens": tokens,
+                     "attempts": attempts}
         CACHE_DIR.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"question": question, "chunk_ids": chunk_ids,
                                     "standings": [standing for _text, standing in sources], "model": MODEL,
                                     "generation_config": GENERATION_CONFIG, "run": self.run, "answer": answer,
-                                    "model_call_ms": call_ms}, indent=1))
+                                    "started_at": started_at, "model_call_ms": call_ms, "tokens": tokens,
+                                    "attempts": attempts}, indent=1))
         time.sleep(PAUSE_SECONDS)
         return answer
 
@@ -115,30 +135,34 @@ def retrieved_before_filter(collection, question: str) -> list[dict]:
             for text, chunk_id, distance, meta in zip(texts, ids, distances, metas)]
 
 
+def run_question(question: dict, collection, client, generate) -> dict:
+    """One question through answer_question, scored. A failed model call is recorded, not dropped."""
+    error = None
+    try:
+        result = answer_question(question["question"], collection, client, today=EVAL_TODAY, generate=generate)
+    except ModelUnavailable as e:
+        # The model's own outage, after any retries. Anything else, a bug included, isn't ModelUnavailable and
+        # stops the run. A timeout or a lost connection has no HTTP code.
+        result = None
+        error = {"code": getattr(e.__cause__, "code", None), "message": f"{e}: {e.__cause__}"}
+    chunks = passing_chunks(collection, result)
+    return {
+        **question,
+        "result": result,
+        "error": error,
+        "scores": score_question(question, result, chunks),
+        "passing_chunks": [{"id": c["id"], "source": c["source"], "distance": c["distance"],
+                            "first_line": c["text"].split("\n")[0]} for c in chunks],
+        "retrieved_before_filter": retrieved_before_filter(collection, question["question"]),
+    }
+
+
 def run_questions(questions: list[dict], collection, client, generate) -> list[dict]:
-    """Every question through answer_question, scored. A failed model call is recorded, not dropped."""
+    """Every question through run_question, in order."""
     rows = []
     for number, question in enumerate(questions, start=1):
         print(f"[{number:2}/{len(questions)}] {question['id']}")
-        error = None
-        try:
-            result = answer_question(question["question"], collection, client,
-                                     today=EVAL_TODAY, generate=generate)
-        except ModelUnavailable as e:
-            # The model's own outage, after any retries. Anything else, a bug included, isn't ModelUnavailable and
-            # stops the run. A timeout or a lost connection has no HTTP code.
-            result = None
-            error = {"code": getattr(e.__cause__, "code", None), "message": f"{e}: {e.__cause__}"}
-        chunks = passing_chunks(collection, result)
-        rows.append({
-            **question,
-            "result": result,
-            "error": error,
-            "scores": score_question(question, result, chunks),
-            "passing_chunks": [{"id": c["id"], "source": c["source"], "distance": c["distance"],
-                                "first_line": c["text"].split("\n")[0]} for c in chunks],
-            "retrieved_before_filter": retrieved_before_filter(collection, question["question"]),
-        })
+        rows.append(run_question(question, collection, client, generate))
     return rows
 
 

@@ -270,6 +270,30 @@ def test_the_model_is_sent_each_source_in_its_tag_with_its_status_in_words(logge
     assert prompts[0].endswith("Question: How fast must a breach be reported?\n\nAnswer:")
 
 
+def test_a_sources_number_in_the_prompt_is_its_place_in_the_reply_and_in_the_audit_row(logged, documents):
+    """From P3.2: the prompt's <source id="N"> is the reply's sources[N-1] and the audit row's chunks[N-1], so the
+    dashboard's numbered list matches an answer's [N]. A retired document's chunk, dropped first, takes no number."""
+    prompts = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        prompts.append(json.loads(request.content)["contents"][0]["parts"][0]["text"])
+        return reply_with("Within 72 hours [2].")
+
+    documents.rows["draft_ai_policy.txt"]["retired"] = True
+    id_of = {RETENTION_TEXTS[1]: RETENTION_IDS[1], DRAFT_TEXT: DRAFT_ID, TEXTS[0]: IDS[0], TEXTS[1]: IDS[1]}
+    collection = FakeCollection([(RETENTION_TEXTS[1], RETENTION_IDS[1], 0.6, RETENTION_METAS[1]),
+                                 (DRAFT_TEXT, DRAFT_ID, 0.65, DRAFT_META),
+                                 (TEXTS[0], IDS[0], 0.7, METAS[0]),
+                                 (TEXTS[1], IDS[1], 0.9, METAS[1])])
+    result = pipeline.answer_question("How fast must a breach be reported?", collection, fake_gemini(respond),
+                                      today=TODAY)
+    numbered = re.findall(r'<source id="(\d+)" status="[^"]+">\n(.*?)\n</source>', prompts[0], re.DOTALL)
+    assert [number for number, _text in numbered] == ["1", "2", "3"]
+    in_prompt = [id_of[text] for _number, text in numbered]
+    assert in_prompt == result["sources"] == [chunk["chunk_id"] for chunk in logged[0]["chunks"]]
+    assert in_prompt == [RETENTION_IDS[1], IDS[0], IDS[1]]  # the retired draft took no number
+
+
 def test_if_governance_cant_be_read_the_model_is_not_asked_and_nothing_is_audited(logged, monkeypatch):
     def unreachable(filenames):
         raise OperationalError("SELECT ...", {}, Exception("connection refused"))

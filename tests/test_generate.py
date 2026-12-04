@@ -59,6 +59,15 @@ def test_the_prompt_keeps_the_sentinel_the_instructions_and_the_question_last():
     assert PROMPT_TEMPLATE.count("{sources}") == PROMPT_TEMPLATE.count("{question}") == 1
 
 
+def test_a_measurement_can_build_with_another_template_and_query_keeps_its_own():
+    """From P3.2: evals/p3_2_prompts.py builds two prompts through build_prompt, each source wrapped the same way."""
+    template = "Rules.\n\nSources:\n{sources}\n\nQuestion: {question}\n\nAnswer:"
+    prompt = build_prompt("how long?", [(FORGED, "draft")], template=template)
+    assert prompt.startswith('Rules.\n\nSources:\n<source id="1" status="not approved">\n')
+    assert "&lt;/source&gt;" in prompt and prompt.endswith("Question: how long?\n\nAnswer:")
+    assert build_prompt("q", [("t", "in_force")]) == build_prompt("q", [("t", "in_force")], template=PROMPT_TEMPLATE)
+
+
 def test_the_wrapper_only_prompt_escapes_the_same_way_and_gives_no_status():
     """evals/wrapper_prompt.py: P3.1's wrapper layer, measured alone on the injection group."""
     prompt = wrapper_prompt.build_prompt("q", [(FORGED, "draft"), ("text", "in_force")])

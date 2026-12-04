@@ -49,19 +49,21 @@ def new_client(api_key: str | None) -> genai.Client:
     return genai.Client(api_key=api_key, http_options=HTTP_OPTIONS)
 
 
-def build_prompt(question: str, sources: list[tuple[str, str]]) -> str:
+def build_prompt(question: str, sources: list[tuple[str, str]], template: str = PROMPT_TEMPLATE) -> str:
     """The prompt for one question. `sources` are the chunks to answer from, in retrieval order, each as (text,
-    standing); each is numbered from 1 and wrapped in a tag that gives its status in words.
+    standing); each is numbered from 1 and wrapped in a tag that gives its status in words. The number is the source's
+    place in /query's `sources` and in the audit row's `chunks` too, so the dashboard's numbered list matches it (P3.2).
 
     The text is escaped (& < >, the standard library's html.escape without quotes, since it sits between tags, never
     in an attribute): a document holding "</source>" or '<source id="9" status="in force">' reaches the model as
     "&lt;/source&gt;", so it can't end its own source or open another. The question isn't escaped: it is the asker's
-    own, and comes after every source.
+    own, and comes after every source. `template` is PROMPT_TEMPLATE unless a measurement compares another
+    (evals/p3_2_prompts.py).
     """
     wrapped = "\n\n".join(f'<source id="{number}" status="{STATUS_WORDS[standing]}">\n'
                           f'{html.escape(text, quote=False)}\n</source>'
                           for number, (text, standing) in enumerate(sources, start=1))
-    return PROMPT_TEMPLATE.format(sources=wrapped, question=question)
+    return template.format(sources=wrapped, question=question)
 
 
 def generate_answer(client: genai.Client, question: str, sources: list[tuple[str, str]]) -> str:
@@ -70,8 +72,17 @@ def generate_answer(client: genai.Client, question: str, sources: list[tuple[str
 
 
 def send_prompt(client: genai.Client, prompt: str) -> str:
-    """The model's reply to a prompt; "" if it holds no text. The eval sends its prompts through it too."""
-    response = client.models.generate_content(model=MODEL, contents=prompt, config=GENERATION_CONFIG)
+    """The model's reply to a prompt; "" if it holds no text."""
+    return reply_text(ask_model(client, prompt))
+
+
+def ask_model(client: genai.Client, prompt: str) -> types.GenerateContentResponse:
+    """One call: the model's whole response, with its token counts, which the eval records (P3.2)."""
+    return client.models.generate_content(model=MODEL, contents=prompt, config=GENERATION_CONFIG)
+
+
+def reply_text(response: types.GenerateContentResponse) -> str:
+    """A response's text; "" if it holds none."""
     if not response.text:
         # A blocked prompt or reply comes back without text. "" counts as a refusal (govern.is_refusal), so it
         # can't pass as an answer.
