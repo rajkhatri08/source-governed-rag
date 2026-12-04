@@ -8,10 +8,10 @@ The developer is Raj, an early-career engineer who must be able to explain every
 
 | Repo | Local path | GitHub | Deploys to |
 |---|---|---|---|
-| Backend (this repo) | `~/PycharmProjects/Compliance_App` | `rajkhatri08/source-governed-rag` | Render free instance — **512 MB RAM, ephemeral disk** — https://source-governed-rag.onrender.com |
+| Backend (this repo) | `~/PycharmProjects/Compliance_App` | `rajkhatri08/source-governed-rag` | Render free instance in Oregon (US West, from Ship 3) — **512 MB RAM, ephemeral disk** — https://source-governed-rag-us.onrender.com |
 | Frontend | `../compliance-dashboard` (added with `--add-dir`) | `rajkhatri08/compliance-dashboard` | Vercel — https://compliance-dashboard-omega-amber.vercel.app |
 
-Database: PostgreSQL. Local Postgres 18 for development; **Neon (Singapore) is production**. **Both repos auto-deploy from `main`.**
+Database: PostgreSQL. Local Postgres 18 for development; **Neon (Singapore) is production**. Since Ship 3 the backend runs in Oregon, so every database step crosses the Pacific (see the state notes). **Both repos auto-deploy from `main`.**
 
 - Backend: Python 3.14 (`.venv`), FastAPI, SQLAlchemy + psycopg2, ChromaDB in memory with its built-in ONNX `all-MiniLM-L6-v2` embedder, Google Gemini via `google-genai` (model `gemini-3.6-flash`), pypdf.
 - Frontend: Next.js 16 App Router, React 19, **JavaScript, not TypeScript**, Tailwind 4, Recharts. Client components with `useState`/`useEffect`. API base URL from `process.env.NEXT_PUBLIC_API_URL`.
@@ -26,7 +26,7 @@ Database: PostgreSQL. Local Postgres 18 for development; **Neon (Singapore) is p
 
   If none is left, it's the "no relevant source" path, without the model. If Postgres can't be read, the error propagates (500) before the model is asked.
 - **Refusals (P0.4).** The prompt asks for `NO_ANSWER_IN_CONTEXT` when the context lacks the answer. `govern.is_refusal` counts a reply holding that token anywhere, or holding no text, as a refusal. The answer, in the response and in the audit row, then becomes `pipeline.REFUSAL_ANSWER`. `refused` is also true when no chunk passed.
-- **Timings.** `timings_ms` = `{retrieval, governance, conflicts, generation, audit_write, total}` in whole ms; `governance` and `conflicts` (P2.4: the claims read and compared, 1–3 ms locally) are `None` when no chunk passed (nothing read), `generation` when the model wasn't asked. One INFO line per question logs them, with each conflict topic's status (P2.4), never the question or a quote; from Ship 2.1 it ends "retrieval: embedding the question X ms, searching the index Y ms" (only the log has that split, not `timings_ms`). The governance read measured a median of 2 ms on local Postgres (P1.1 eval run), and 5–8 ms on Render since Ship 2.2. Before that it was about 100 ms there (101–301 ms at Ship 2), but that was the CPU quota's wait: with the embedding using up each 100 ms period's 15 ms, the read waited for the next period.
+- **Timings.** `timings_ms` = `{retrieval, governance, conflicts, generation, audit_write, total}` in whole ms; `governance` and `conflicts` (P2.4: the claims read and compared, 1–3 ms locally) are `None` when no chunk passed (nothing read), `generation` when the model wasn't asked. One INFO line per question logs them, with each conflict topic's status (P2.4), never the question or a quote; from Ship 2.1 it ends "retrieval: embedding the question X ms, searching the index Y ms" (only the log has that split, not `timings_ms`). The governance read measured a median of 2 ms on local Postgres (P1.1 eval run), and 5–8 ms on Render in Singapore from Ship 2.2. Before that it was about 100 ms there (101–301 ms at Ship 2), but that was the CPU quota's wait: with the embedding using up each 100 ms period's 15 ms, the read waited for the next period. From Ship 3 the backend runs in Oregon against Neon in Singapore: the governance read, the compliance check and the audit write took about 700 ms each, about four round trips across the Pacific per step.
 
 The audit row (`db.new_audit_entry`) records the answer and each chunk used as `{chunk_id, source, content_hash, distance, approved, review_date}` in `chunks`: from P1.1, the last two are the state its document had when the tier was decided. `top_distance` is `None` when nothing passed, never `0.0`, and `created_at` is UTC (`timestamptz`). `sources` and the old zone-less `timestamp` are still written for code from before P0.2. From P2.4 (migration 0008), `conflicts` holds the reports returned, as JSON: `[]` when none, `null` in rows from before P2.4. `GET /audit` sorts by id and returns `null` for fields that older rows lack.
 
@@ -361,6 +361,20 @@ python -m evals.run_extraction --label <name> # the extraction measured on the s
 - State on 4 Dec, after P2.4: local `compliance`, `compliance_eval` and `compliance_test` are at `0008` (`audit_log.conflicts`; `alembic check` clean on each).
   - **`compliance_eval`:** holds the committed run-1 claims (11, 3, 2), stored by `seed_eval_db.py`.
   - **Neon** stays at `0005` until Ship 3. Its `alembic upgrade head` now runs 0006, 0007 and 0008 in one transaction, before the backend deploys. Without 0008, every `/query` and `/audit` returns 500, because the audit row names `conflicts`. The backend running now ignores the column.
+- State on 4 Dec, after Ship 3: production runs backend `035a82f` and dashboard `a810b05` (through P2.5).
+  - **The backend moved to Oregon.**
+    - **Why:** on Render's Singapore region every Gemini call failed with "400 FAILED_PRECONDITION: User location is not supported for the API use", on the new deploy and on a retry, while the same key worked from India.
+    - **Where it runs now:** a new Render service in Oregon (US West), https://source-governed-rag-us.onrender.com. Same repo and branch (`main`), the same Build and Start Commands and the same environment variables, plus `PYTHON_VERSION=3.14.3`; free instance.
+    - **The Singapore service is suspended,** and Neon stays in Singapore.
+    - **Vercel's `NEXT_PUBLIC_API_URL`** points at the Oregon service. It had to be recreated as a Config variable, because Vercel no longer allows a `NEXT_PUBLIC_` variable as a Secret.
+  - **Neon:** a backup branch `backup-2026-12-04`, then `alembic upgrade head` (0005 → 0008); `alembic check` clean.
+    - **`extract_all.py`:** 4 of 4 documents, nothing rejected (`gdpr_ch3.txt` 11, retention 3, draft 2, vendor 2). GDPR's call took 40.2 s (5,152 thinking tokens).
+  - **Live, in Oregon:**
+    - governance 696–701 ms, compliance check 696–702 ms, audit write 696–707 ms; the model 1.7–2.9 s; 3.8–5.0 s in all;
+    - embedding the question 6–13 ms;
+    - **startup:** the index ready in 10.2 s (3.6 s in Singapore), a peak of 364 MB;
+    - **an upload** of a renamed copy of the EDPS factsheet (3.8 MB, 7 chunks): 32.4 s in all, extraction 24.0 s (7 kept, 0 rejected, 4,988 thinking tokens), a peak of 386 MB; then retired.
+  - **What's slower:** each database step pays about four round trips across the Pacific: about 2 s per answer, and every stored vector at startup. The fixes, not made: fewer round trips per step, one transaction per question, or Neon in Oregon.
 
 ## Evaluation
 

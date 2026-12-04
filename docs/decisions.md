@@ -1806,3 +1806,52 @@ So a card must read as a description of the sources used, never of the answer or
   - **The browser console:** no errors.
 
   One correction came from them: the `draft` standing's label, above.
+
+## 4 Dec 2026 · Ship 3: Phase 2 on production, and the backend moved to Oregon
+
+Commits: this docs and configuration commit, and the dashboard's CI change. Production runs backend `035a82f` and dashboard `a810b05`.
+
+**Context.** Ship 3 took Phase 2 (P2.1 to P2.5) to production on 4 Dec:
+- Neon migrated from 0005 to 0008, with the obligations extracted;
+- then the backend, and then the dashboard.
+
+On Render's Singapore region, every Gemini call failed with "400 FAILED_PRECONDITION: User location is not supported for the API use", on the new deploy and on a retry. The same key worked from India. Without the model, production could neither answer nor extract.
+
+**Decision (Raj's, 4 Dec).**
+- **The backend runs on a new Render service in Oregon** (US West): https://source-governed-rag-us.onrender.com.
+  - The same repo and branch (`main`), the same Build and Start Commands, and the same environment variables, plus `PYTHON_VERSION=3.14.3`.
+  - A free instance.
+- **Vercel's `NEXT_PUBLIC_API_URL`** points at it. It was recreated as a Config variable, because Vercel no longer allows a `NEXT_PUBLIC_` variable as a Secret.
+- **The Singapore service is suspended, and Neon stays in Singapore.**
+- **The new address everywhere:** the keep-warm workflow, the dashboard's CI build, `readme.md`, `CLAUDE.md` and the plan. The dashboard's README never named the backend. The keep-warm change reaches `main`, where GitHub runs it, with the merge of `upgrade`.
+
+**Alternatives considered.**
+- **Staying in Singapore and waiting:** forum reports say such a location block can last weeks, and the interview is on 16 Dec.
+- **Vertex AI:** Gemini through Google Cloud, in a region of our choosing. It needs a GCP project, billing and service-account credentials: new setup and new secrets the week before the demo.
+- **Moving Neon to Oregon too:** a dump and restore of production. The backend's move alone can be undone: the Singapore service is only suspended.
+
+**Consequences and limitations.**
+- **About 2 s more per answer.** Each database step pays about four round trips across the Pacific: the governance read, the compliance check's read and the audit write, about 700 ms each, against 5–8 ms in Singapore. Answers took 3.8–5.0 s, of which the model took 1.7–2.9 s.
+- **Startup:** reading every stored vector crosses it too. The index was ready in 10.2 s, against 3.6 s in Singapore.
+- **The later fixes,** none made yet:
+  - fewer round trips per step;
+  - one transaction per question;
+  - or Neon in Oregon.
+- **The keep-warm workflow** pings the suspended service until `upgrade` is merged into `main`, so its runs fail until then.
+- **A model refusal that isn't "busy"** (this 400) still shows "internal error" on `/query`, and makes an upload's extraction fail without saying why. A proposal for how to report it is pending.
+
+**How it was verified.** Ship 3's record, by Raj:
+- **Neon:** a backup branch `backup-2026-12-04`, then `alembic upgrade head` (0005 → 0008); `alembic check` clean.
+- **`extract_all.py` against Neon:** 4 of 4 documents, nothing rejected (`gdpr_ch3.txt` 11, retention 3, draft 2, vendor 2). GDPR's call took 40.2 s (5,152 thinking tokens).
+- **Live checks, all passed:**
+  - the breach question SILVER, with the breach Gap card and its "Art. 33 GDPR" floor;
+  - the AI-requests question BRONZE, with the data subject requests Gap, the draft "Not approved · Meets the floor, not in force";
+  - a GOLD answer with "no time limits to compare";
+  - the Audit rows keeping their cards;
+  - GDPR's 11 obligations listed.
+- **A timed upload:** a renamed copy of the EDPS factsheet (3.8 MB, 7 chunks). It took 32.4 s in all, of which the extraction took 24.0 s (7 kept, 0 rejected, 4,988 thinking tokens), with memory peaking at 386 MB. Then it was retired.
+- **Live numbers in Oregon:**
+  - governance 696–701 ms, compliance check 696–702 ms, audit write 696–707 ms;
+  - the model 1.7–2.9 s, 3.8–5.0 s in all;
+  - embedding the question 6–13 ms;
+  - startup: the index ready in 10.2 s, memory peaking at 364 MB.

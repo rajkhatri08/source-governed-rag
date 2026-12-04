@@ -21,4 +21,4 @@ jobs:
       # Every failure is retried (--retry-all-errors), up to 12 times, 15 s apart, each attempt cut off after
       # 30 s: at most about 9.5 minutes, enough for an instance that is starting up.
       # --silent --show-error: no progress bar, but errors are printed.
-      - run: curl --silent --show-error --fail --retry 12 --retry-delay 15 --retry-all-errors --max-time 30 https://source-governed-rag.onrender.com/health
+      - run: curl --silent --show-error --fail --retry 12 --retry-delay 15 --retry-all-errors --max-time 30 https://source-governed-rag-us.onrender.com/health

@@ -7,7 +7,7 @@ A retrieval-augmented generation system for regulatory compliance documents, whe
 Most RAG systems answer from whatever text is most semantically similar to the question. This one checks whether that text should be trusted at all — whether the source document is current, and whether anyone approved it — before deciding how much weight to give the answer.
 
 **Live demo:** https://compliance-dashboard-omega-amber.vercel.app
-**API:** https://source-governed-rag.onrender.com/docs
+**API:** https://source-governed-rag-us.onrender.com/docs
 
 > The backend runs on a free tier that sleeps after 15 minutes of inactivity. The first request can take up to 2 minutes; the dashboard waits for it, with a notice.
 
@@ -405,9 +405,14 @@ These are real and worth stating plainly.
 
 **Uploads are slow on the free server.** Embedding takes about 0.2 CPU-seconds per chunk on a laptop. On Render's free instance, a 16-page PDF of 71 chunks took 3 minutes 34 seconds from upload to searchable, about 3 seconds per chunk (timed 22 Nov), and a PDF of 7 chunks 23.4 seconds, with the server's memory peaking at 357 MB (29 Nov). The live server therefore limits uploads to 100 chunks, about 5 minutes; a longer document is refused within seconds and must be split into smaller files. Reinstating a retired document whose vectors were never stored embeds it again, just as slowly; one at a time, like uploads.
 
-**Answers take a few seconds on the free server, nearly all of it the model.** On 30 Nov, three questions on the live server took 2.8–4.6 seconds each, of which the model took 2.8–4.1 s. Embedding the question took 5–6 ms (430 ms for the first question after a start), searching the index 1–22 ms, and the governance read 5–8 ms.
+**Answers take 4–5 seconds on the free server, about 2 of them crossing the Pacific.**
+- **Where it runs:** since 4 Dec the backend runs in Render's Oregon region, while the database stays in Neon's Singapore region. Google's Gemini API refused every call from Render's Singapore region ("User location is not supported for the API use").
+- **What that costs:** each database step pays about four round trips across the Pacific. On 4 Dec the governance read, the compliance check's read and the audit write took about 700 ms each, the model 1.7–2.9 s, and a whole answer 3.8–5.0 s. The server's start reads every stored vector the same way: its index took 10.2 s to build, against 3.6 s in Singapore.
+- **The fixes, not yet made:** fewer round trips per step, one transaction per question, or the database in Oregon too.
 
-It used to be slower. The server may use 15 ms of CPU in every 100 ms (its container's limit, 0.15 of one CPU), and on 29 Nov embedding the question took 2.4–3.2 s of every answer:
+In Singapore, on 30 Nov, three questions took 2.8–4.6 seconds each, of which the model took 2.8–4.1 s. Embedding the question took 5–6 ms (430 ms for the first question after a start), searching the index 1–22 ms, and the governance read 5–8 ms.
+
+It used to be slower still. The server may use 15 ms of CPU in every 100 ms (its container's limit, 0.15 of one CPU), and on 29 Nov embedding the question took 2.4–3.2 s of every answer:
 - the embedding model pads every text to 256 tokens, so a short question cost as much as a full chunk;
 - it ran on as many threads as it chose, which spent CPU the share didn't have;
 - having used up the share, searching and the governance read waited in whole 100 ms steps.
