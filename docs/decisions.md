@@ -1744,3 +1744,65 @@ Commits: the P2.4 commit, backend only. Migration 0008. No model call.
   - a revoked GDPR giving NO_FLOOR, then GAP again on approval, with no restart;
   - an off-topic question with `[]`;
   - the dashboard's Query and Audit pages unchanged.
+
+## 4 Dec 2026 · P2.5: the compliance check panel, on answers and the Audit page; the Obligations expander
+
+Commits: the P2.5 commits, backend and dashboard. No migration, no model call.
+
+**Context.** Since P2.4, `/query` returns `conflicts` and the audit row records them, but nothing showed them. The evaluation shaped the panel ([docs/eval/conflicts.md](eval/conflicts.md)):
+- **Off-topic cards happen:** retrieval brings a breach GAP into two access questions.
+- **A refused answer can carry a report.**
+
+So a card must read as a description of the sources used, never of the answer or its tier.
+
+**Decision.**
+- **A heading for every compared claim** (backend). `ingest.chunk_heading` returns the article or section a chunk starts with: among the " | "-joined parts of its first line, the first that the chunker's own patterns call a heading (`Art. N GDPR` exactly, or `Section N.`), else `None`. `pipeline.chunk_claims` adds it to each claim, so the floor, every requirement and every listed claim carry it, in the reply and in the audit row.
+- **The panel** (dashboard `app/conflicts.js`, written with `createElement` so Node's runner tests it):
+  - **Under the answer:** "Compliance check of the sources used", with the note "It compares the time limits stated in these sources, not the answer, and never changes the tier."
+  - **One card per report:** its status in words, the topic, the backend's reason sentence, and "Regulatory floor: 72 hours — gdpr_ch3.txt, Art. 33 GDPR", with its recipient and quote. Then any other regulation, with why it isn't the floor, and each policy: its time limit, standing and verdict in words, recipient and quote.
+- **Order:** the API's, never re-sorted. Reports come in the order of each topic's first claim, so the first card is the topic whose closest passage ranked highest. A new backend test pins it.
+- **Raj's calls (3–4 Dec):**
+  - **Alarms and information.** GAP, UNCERTAIN and POLICY_CONFLICT ask someone to look: red or amber, a heavier border, UNCERTAIN's dashed. CONSISTENT and NO_FLOOR only inform: grey, thin. A status the page doesn't know counts as an alarm. Every badge says its status in words, so colour is never the only sign.
+  - **Quotes as stored,** GDPR's glued paragraph and sentence numbers included ("1. 1In the case…"). The quote shown is the one code verified.
+  - **The Audit page shows each row's stored reports**, as compact cards in a `<details>` summed up by status and topic. `null` reads "not compared (before P2.4)", and `[]` "no time limits to compare".
+  - **The Obligations expander is for signed-in reviewers**, as the task says. `GET /documents/{filename}/obligations` stays public.
+  - **The `draft` standing reads "Not approved"** (after the hand checks). The backend calls every unapproved source a draft, a revoked regulation included, so in the revoke demo GDPR would have read "Draft".
+- **Plain text only.** File names, headings, quotes, recipients, summaries and reason sentences come from uploaded documents. They are only ever React text children: never Markdown, HTML or an attribute. Class names come from fixed maps.
+- **The timing line** shows "compliance check N ms", from `timings_ms.conflicts`.
+
+**Alternatives considered.**
+- **The text before the first " | " as the heading** (P2.3's note): right for GDPR paragraphs, but a policy's title ("Data Retention Policy") for every policy row, and the whole chunk for a short article or a packed chunk.
+- **Tidying quotes for display** (dropping "1. " and the glued "1"): cleaner to read, but then what's shown isn't what was verified, and the rule could eat a real "2FA" or "3D".
+- **Sorting cards by status** (alarms first): it would put an off-topic breach GAP above the access card the question asked for. Retrieval's order uses only the sources, no model, and hides nothing.
+- **A paragraph in the heading** ("Art. 33(1)"): the chunk holds it, but the task names the article, and the quotes as stored usually show the paragraph.
+- **Headings in the Obligations list:** `read_obligations` has no chunk text; the quote locates each claim.
+
+**Consequences and limitations.**
+- **Rows from P2.4 have no headings,** so their cards name the document alone.
+- **A packed chunk has no heading** either, which covers any uploaded document without article or section headings.
+- **The panel can't say which card the question was about.** The order puts the closest topic first, and the note says the cards describe the sources.
+- **A heading over 80 characters is cut for display:** a section line that runs on into its text.
+
+**How it was verified.**
+- **Backend pytest:** 553 passed (539 before):
+  - the heading of each chunk shape, and of every seed chunk through the real chunker;
+  - claims carrying it;
+  - the order pin;
+  - both headings end to end, in `/query` and `/audit`.
+- **Dashboard:** lint clean, `npm test` 70 passed, and the build passes. The new tests cover:
+  - every label and line in `format.js`, unknown values included;
+  - the cards from P2.4's real reports: the floor with and without a heading, a draft not in force, a revoked regulation, a policy with nothing comparable, each status's words and style, the API's order;
+  - `[]`, `null` and a missing field on both pages;
+  - a report carrying planted HTML, a script tag and a Markdown link, drawn only as text, with only the panel's own tags and `class` attributes.
+- **Raj's hand checks (4 Dec), on local `compliance` with uvicorn and `npm run dev`: all passed.**
+  - **The breach question:** SILVER with a red Gap card, the floor line naming "Art. 33 GDPR", the quote as stored, the retention policy's row in words, and "compliance check" in the timing line.
+  - **The access question (conflict-04):** its card first, then the breach card.
+  - **The AI-requests question:** BRONZE, with the draft not in force.
+  - **The customers question:** refused, with the breach card and the note under it.
+  - **A revoked GDPR:** a grey "No regulation in force" card, and the Gap card again on approval, with no restart.
+  - **The quiet line** came from "can a company refuse a request that is manifestly unfounded or excessive?". The planned "Who is our DPO?" passes no chunk locally, so the panel stays silent by design.
+  - **The Audit page:** cards with headings, the P2.4 rows with file names only, older rows "not compared (before P2.4)".
+  - **The Documents page:** the Obligations expander for reviewers only: 11 for GDPR, none found for `old_tab_check.txt`, not extracted yet for a retired check file.
+  - **The browser console:** no errors.
+
+  One correction came from them: the `draft` standing's label, above.

@@ -309,6 +309,8 @@ def test_sources_that_disagree_give_a_report_beside_the_tier_and_the_same_one_in
     assert (report["topic"], report["status"]) == ("breach_notification", "GAP")
     assert (report["floor"]["source"], report["floor"]["chunk_id"], report["floor"]["hours"]) == (
         "gdpr_ch3.txt", IDS[0], 72)
+    assert (report["floor"]["heading"], report["policies"][0]["requirement"]["heading"]) == (
+        "Art. 33 GDPR", "Section 2. Breach Notification")  # from P2.5
     assert [(policy["source"], policy["governance"], policy["verdict"]) for policy in report["policies"]] == [
         ("retention_policy_v1.txt", "review_overdue", "gap")]
     assert logged[0]["conflicts"] == result["conflicts"]
@@ -359,14 +361,36 @@ def test_if_the_claims_cant_be_read_the_model_is_not_asked_and_nothing_is_audite
     assert logged == []
 
 
-def test_the_claims_compared_follow_retrieval_order_each_with_its_chunks_source_and_id():
-    chunks = [{"chunk_id": RETENTION_IDS[1], "source": "retention_policy_v1.txt"},
-              {"chunk_id": IDS[0], "source": "gdpr_ch3.txt"}, {"chunk_id": IDS[1], "source": "gdpr_ch3.txt"}]
+def test_the_claims_compared_follow_retrieval_order_each_with_its_chunks_source_id_and_heading():
+    chunks = [{"chunk_id": RETENTION_IDS[1], "source": "retention_policy_v1.txt", "text": RETENTION_TEXTS[1]},
+              {"chunk_id": IDS[0], "source": "gdpr_ch3.txt", "text": TEXTS[0]},
+              {"chunk_id": IDS[1], "source": "gdpr_ch3.txt", "text": TEXTS[1]}]
     stored = {IDS[0]: [GDPR_UNDUE_DELAY, GDPR_72_HOURS], RETENTION_IDS[1]: [RETENTION_30_DAYS]}
+    section, article = "Section 2. Breach Notification", "Art. 33 GDPR"  # from P2.5, for the compliance check
     assert pipeline.chunk_claims(chunks, stored) == [  # IDS[1] has no claim
-        {"source": "retention_policy_v1.txt", "chunk_id": RETENTION_IDS[1], **RETENTION_30_DAYS},
-        {"source": "gdpr_ch3.txt", "chunk_id": IDS[0], **GDPR_UNDUE_DELAY},
-        {"source": "gdpr_ch3.txt", "chunk_id": IDS[0], **GDPR_72_HOURS}]
+        {"source": "retention_policy_v1.txt", "chunk_id": RETENTION_IDS[1], "heading": section, **RETENTION_30_DAYS},
+        {"source": "gdpr_ch3.txt", "chunk_id": IDS[0], "heading": article, **GDPR_UNDUE_DELAY},
+        {"source": "gdpr_ch3.txt", "chunk_id": IDS[0], "heading": article, **GDPR_72_HOURS}]
+
+
+def test_the_reports_come_in_the_order_of_each_topics_closest_passage(logged, documents):
+    """So the dashboard's first card is the topic whose passage matched the question best, with no sorting (P2.5)."""
+    one_month = {**GDPR_72_HOURS, "topic": "data_subject_request", "recipient": "the data subject", "value": 1,
+                 "unit": "month", "hours": 720, "quote": "within one month of receipt of the request"}
+    sixty_days = {**RETENTION_30_DAYS, "topic": "data_subject_request", "recipient": None, "value": 60,
+                  "unit": "days", "hours": 1440, "quote": "processed within 60 days of receipt"}
+    documents.claims = {IDS[0]: [GDPR_72_HOURS], RETENTION_IDS[1]: [RETENTION_30_DAYS], IDS[1]: [one_month],
+                        RETENTION_IDS[2]: [sixty_days]}
+    access = [(RETENTION_TEXTS[2], RETENTION_IDS[2], RETENTION_METAS[2]), (TEXTS[1], IDS[1], METAS[1])]
+    breach = [(TEXTS[0], IDS[0], METAS[0]), (RETENTION_TEXTS[1], RETENTION_IDS[1], RETENTION_METAS[1])]
+
+    def topics(passages: list[tuple]) -> list[str]:
+        ranked = FakeCollection([(text, chunk_id, 0.6 + rank / 10, meta)
+                                 for rank, (text, chunk_id, meta) in enumerate(passages)])
+        return [report["topic"] for report in ask_about_breaches(ranked)["conflicts"]]
+
+    assert topics(access + breach) == ["data_subject_request", "breach_notification"]
+    assert topics(breach + access) == ["breach_notification", "data_subject_request"]
 
 
 def test_the_log_line_gives_each_topics_status_and_never_a_quote(logged, documents, caplog):

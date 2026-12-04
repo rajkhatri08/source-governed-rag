@@ -2,8 +2,8 @@ from pathlib import Path
 
 import pytest
 
-from ingest import (MAX_CHUNK_CHARS, chunk_document, chunk_text, clean_pdf_text, clean_text, join_broken_words,
-                    load_document)
+from ingest import (MAX_CHUNK_CHARS, chunk_document, chunk_heading, chunk_text, clean_pdf_text, clean_text,
+                    join_broken_words, load_document)
 
 DOCUMENTS = Path(__file__).parent.parent / "documents"
 FILLER = " ".join(["The controller shall keep a record of this."] * 20)  # 899 characters
@@ -102,6 +102,37 @@ def test_each_seed_policy_is_chunked_by_section_under_its_title(name, title, cou
     for number, chunk in enumerate(chunks, start=1):
         assert chunk.startswith(f"{title} | Section {number}.")
         assert "GDPR" not in chunk  # no internal policy poses as a GDPR article
+
+
+# A chunk's heading (P2.5): where the compliance check says a claim comes from
+
+@pytest.mark.parametrize("chunk, heading", [
+    ("Art. 33 GDPR | Notification of a personal data breach | 1. 1In the case of a personal data breach…",
+     "Art. 33 GDPR"),  # one paragraph of a long article
+    ("Art. 15 GDPR\nRight of access by the data subject\n1. The data subject shall have the right…",
+     "Art. 15 GDPR"),  # a short article, kept whole: no " | " at all
+    ("Data Retention Policy | Version 1.0 | Section 2. Breach Notification\nIn the event of a breach…",
+     "Section 2. Breach Notification"),  # the section, not the policy's title before the first " | "
+    ("Section 2. Breaches\nReport within 72 hours.", "Section 2. Breaches"),  # a policy without title lines
+    ("Visitor policy: every visitor must sign in at reception.", None),  # packed line by line
+    ("As Art. 33 GDPR says, notify the authority within 72 hours.", None),  # cited, not a heading
+    ("Notify the authority within 72 hours.\nArt. 33 GDPR", None),  # not on the first line
+    ("Art. 33 GDPR requires it | within 72 hours", None),  # starts like an article heading, but isn't one
+])
+def test_a_chunks_heading_is_the_article_or_section_its_first_line_names(chunk, heading):
+    assert chunk_heading(chunk) == heading
+
+
+@pytest.mark.parametrize("name, headings", [
+    ("gdpr_ch3.txt", ["Art. 12 GDPR"] * 8 + ["Art. 15 GDPR"] * 4 + ["Art. 17 GDPR"] * 3 + ["Art. 33 GDPR"] * 5),
+    ("retention_policy_v1.txt", ["Section 1. Retention Periods", "Section 2. Breach Notification",
+                                 "Section 3. Access Requests"]),
+    ("draft_ai_policy.txt", ["Section 1. Scope", "Section 2. Data Subject Requests", "Section 3. Breach Notification"]),
+    ("security_policy_v1.txt", ["Section 1. Incident Escalation"]),
+    ("vendor_policy_v1.txt", ["Section 1. Third Party Vendor Assessment"]),
+])
+def test_every_seed_chunk_names_its_article_or_its_section(name, headings):
+    assert [chunk_heading(chunk) for chunk in chunk_document(cleaned(name))] == headings
 
 
 @pytest.mark.parametrize("text, joined", [

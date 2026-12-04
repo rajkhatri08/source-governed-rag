@@ -51,6 +51,20 @@ def chunk_document(text: str) -> list[str]:
     return [chunk for piece in pieces for chunk in (pack_lines(piece) if len(piece) > MAX_CHUNK_CHARS else [piece])]
 
 
+def chunk_heading(chunk: str) -> str | None:
+    """The heading a chunk starts with, as chunk_document writes it: an article's ("Art. 33 GDPR") or a section's
+    ("Section 2. Breach Notification"). None for a chunk without one, such as one packed line by line.
+
+    From P2.5, so the compliance check can say where a claim comes from. The heading is looked for among the parts of
+    the chunk's first line that split_with_prefix joined with " | ", the document's title lines included, and only the
+    chunker's own heading patterns count: the text before the first " | " would be a policy's title instead.
+    """
+    for part in chunk.split("\n", 1)[0].split(" | "):
+        if ARTICLE_HEADING.match(part) or SECTION_HEADING.match(part):
+            return part
+    return None
+
+
 def chunk_articles(text: str) -> list[str]:
     """One chunk per article. An article over MAX_CHUNK_CHARS is split at its numbered paragraphs."""
     chunks = []

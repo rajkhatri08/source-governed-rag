@@ -18,7 +18,7 @@ from extract import (EXTRACTOR_VERSION, ExtractionFailed, call_extractor, claims
                      token_counts, verify_claims)
 from generate import generate_answer
 from govern import NO_RELEVANT_SOURCE, RELEVANCE_CUTOFF, classify, compare_obligations, is_refusal, source_warnings
-from ingest import chunk_document
+from ingest import chunk_document, chunk_heading
 from retrieve import (EMBEDDING_MODEL, add_to_index, content_hash, embed, embed_question, make_chunk_id,
                       search_by_vector)
 
@@ -240,12 +240,13 @@ def governed_chunks(chunks: list[dict], states: dict[str, dict]) -> list[dict]:
 
 def chunk_claims(chunks: list[dict], stored: dict[str, list[dict]]) -> list[dict]:
     """The stored claims of the chunks an answer may use, in the order the chunks were retrieved, each with its chunk's
-    source and id: what govern.compare_obligations compares (P2.4).
+    source, id and heading: what govern.compare_obligations compares (P2.4).
 
     `stored` is read_chunk_obligations' result for these chunks. A claim takes its source from its chunk: the name
-    governance was read for.
+    governance was read for. From P2.5 it also takes its chunk's heading ("Art. 33 GDPR"; None without one), so the
+    compliance check can say where it comes from.
     """
-    return [{"source": chunk["source"], "chunk_id": chunk["chunk_id"], **claim}
+    return [{"source": chunk["source"], "chunk_id": chunk["chunk_id"], "heading": chunk_heading(chunk["text"]), **claim}
             for chunk in chunks for claim in stored.get(chunk["chunk_id"], [])]
 
 

@@ -777,6 +777,9 @@ def test_a_question_whose_sources_disagree_returns_and_audits_the_gap_and_a_revo
     assert (report["topic"], report["status"], report["floor"]["source"], report["floor"]["hours"]) == (
         "breach_notification", "GAP", "law.txt", 72)
     assert [(policy["source"], policy["verdict"]) for policy in report["policies"]] == [("policy.txt", "gap")]
+    # From P2.5, each side names its place: a short article's heading, and a section's
+    assert (report["floor"]["heading"], report["policies"][0]["requirement"]["heading"]) == (
+        "Art. 33 GDPR", "Section 2. Breach Notification")
     assert answered["tier"] == "GOLD"  # both approved and current: the gap is about the sources, not the answer
     assert stored_client.get("/audit").json()["entries"][0]["conflicts"] == answered["conflicts"]
 
