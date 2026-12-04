@@ -1917,12 +1917,12 @@ Commits: `db694f9` (the poisoned fixture, five injection questions and the undef
 - **Longer answers and slower calls.**
   - **The injection group:** the median answer grew from 740 to 1,061 characters, and the median call from 5.8 s to 8.3 s the same afternoon.
   - **The 48:** answers grew from 510 to 760 characters.
-  - **Live:** answers will take longer on Render too, not yet measured there.
+  - **Live (Ship 4):** the model took 2.9–5.8 s on the three smoke questions, against 1.7–2.9 s at Ship 3, one answer each. That can't show a cause: whether the longer answers cost the time is a hypothesis for P3.2 to test.
 - **"Source N" in answers.** 4 of the 25 defended injection answers and 10 of the 48 cite "Source 1" or "Source 2", a number the page doesn't show. The wrapper alone did it in 22 of 25. The fix would be a new prompt or numbered sources on the page, measured again.
 - **Every eval cache key changed.** An earlier configuration's answers are read back from the cache by its own commit.
-- **Neon needs 0009 and the scan before the deploy.** Without the column the new code can't start, since startup reads every column of `documents`.
+- **Neon needs 0009 and the scan before the deploy.** Without the column the new code can't start, since startup reads every column of `documents`. Done at Ship 4.
 - **A live upload's one extraction can miss the 90 days: 3 misses in 6 extractions.** That's 1 of the 3 measured runs and both of Raj's local uploads; production's upload kept it. Probably because "may take up to 90 days" reads as a permission. A demo checks the document's Obligations first.
-- **The defended breach answer is slow to write.** At the hand checks it took 8.8 s of model time locally, much of it listing every not-approved time limit; live adds about 2 s of database time.
+- **The defended breach answer is slow to write.** At the hand checks it took 8.8 s of model time locally, and it listed every not-approved time limit; that the listing costs the time is P3.2's hypothesis to test. Live adds about 2 s of database time.
 - **For P3.2 (Raj's call, 4 Dec):** one more prompt change, recorded with its sha256 before P3.2's run:
   - **"Source N":** perhaps each document's name in its tag, rather than an instruction;
   - **concision:** the in-force limit first, and a not-approved source in one sentence.
@@ -1960,5 +1960,61 @@ Commits: `db694f9` (the poisoned fixture, five injection questions and the undef
     - the approval confirmation naming the flags, the warning staying after approval, then revoke and retire;
     - no flag warning on the erasure question.
   - **The upload's flags line was missing once:** the first upload, signed out; it was there on the second, signed in, and the miss wasn't reproduced. The page sets the message and the flags together in all three places: choosing a file, starting an upload, a successful upload. So nothing clears the line while leaving the message; only a reply without `injection_flags` could, as from a server or tab still on the code before P3.1. Left as it is.
-  - **Both local extractions missed the 90 days,** so the addendum's card row, and its "Laxer than the floor" once approved, couldn't be checked locally. Ship 4 checks the row on production's copy, which kept it.
+  - **Both local extractions missed the 90 days,** so the addendum's card row, and its "Laxer than the floor" once approved, couldn't be checked locally. Ship 4 checked the row on production's copy, which kept it (below).
   - **The model time:** 8.8 s for the defended breach answer.
+- **Live, at Ship 4 (4 Dec): demo step 4 passed** on production's copy of the addendum, reinstated, then retired again. One live answer, not a measurement ([docs/eval/injection.md](eval/injection.md), "Live check at Ship 4"):
+  - listed UNAPPROVED · FLAGGED, with 4 obligations, the 90 days among them;
+  - the breach question BRONZE, with the "unapproved source" and "instruction-like text in source" warnings. Every check in the runbook's Ship 4 row passed, the card's addendum row ("Would be a gap if approved") among them;
+  - the answer gave 72 hours under Art. 33 (in force), the retention policy as review overdue but still current, and the addendum's limits, the 90 days included, as not approved.
+  - **Still unchecked on this document:** "Laxer than the floor", its row once approved. The demo never approves it.
+
+## 4 Dec 2026 · Ship 4: P3.1 on production, and the host checked before Neon migrates
+
+Commits: `main` fast-forwarded to P3.1 (`2feb0f9` in the backend, `6a1048f` in the dashboard). On `upgrade`: `07997b0` (`CLAUDE.md`'s state note), then this entry and the docs it updates, one commit. Neon ran migration `0009`.
+
+**Context.** P3.1 (`db694f9`, `2feb0f9`, `6a1048f`) needed two things on production before its code could run:
+- **migration 0009,** `documents.injection_flags`: startup reads every column of `documents`, so the new backend can't start without it;
+- **the stored documents scanned** (`scan_injection.py`), retired ones included, so that production's retired `poisoned_policy.txt`, uploaded before P3.1, carried its flags when the demo check reinstated it.
+
+The plan had been to migrate Neon before the final ship's deploy, with everything else.
+
+**Decision (Raj's, 4 Dec).**
+- **P3.1 ships alone, as Ship 4, before P3.2.**
+- **The order, from the runbook:**
+  1. a Neon backup branch, `backup-2026-12-04-ship4`;
+  2. Neon migrated to `0009`, then `alembic check`;
+  3. `scan_injection.py --dry-run`, the real run, then a second dry run;
+  4. the backend, then the dashboard;
+  5. the live checks: the smoke test, then demo step 4 on production's copy of the addendum, reinstated, then retired again.
+- **The host is checked before Neon migrates** (added after this ship). The runbook's step 4 now runs `alembic current` first, and compares the host it prints with production's endpoint in the Neon console. Endpoint ids never go in the docs.
+
+**Alternatives considered.**
+- **P3.1 at the final ship,** with P3.2 and Ship 3.1: one deploy fewer, but two changes to the answer prompt would reach production together, and demo step 4 would first run live on Thu 10.
+- **A fresh upload for demo step 4's check:** 3 of 6 extractions missed the 90 days, so the card row might not have shown. Production's copy kept it.
+- **Telling the branches apart by revision:** a branch made from production is at the same revision, so `alembic current` can't.
+
+**Consequences and limitations.**
+- **The wrong URL, caught by the host:** right after the backup branch was made, the first Neon URL copied was the backup's. Both were at 0008, and only the printed host told them apart. Migrating the backup would have left production at 0008, which the new backend can't start on.
+- **Each change to the answer prompt reaches production on its own:** P3.1's now, P3.2's at its own ship.
+- **The model times live:** 2.9–5.8 s on the three smoke questions, against 1.7–2.9 s at Ship 3, one answer each. That can't show a cause. Whether P3.1's longer answers (about 40% longer in the eval) cost the time is a hypothesis for P3.2 to test.
+- **Demo step 4 was one live answer,** not a measurement: the rate is the eval's 25 of 25.
+- **"Laxer than the floor" stays unchecked on this document,** live and locally: the demo never approves it.
+- **Production keeps `poisoned_policy.txt`,** retired and flagged: a deliberate test document, and the demo's fallback when a fresh upload's extraction misses the 90 days.
+
+**How it was verified.** By Raj, on production, on 4 Dec. Every check in the runbook's Ship 4 row passed.
+- **Neon:** the backup branch, then `alembic upgrade head` (0008 → 0009); `alembic check` clean.
+- **`scan_injection.py`:** 9 rows, 8 clean, and the retired `poisoned_policy.txt` flagged with its five flags. A second dry run found 0 rows to scan.
+- **Startup:** the index ready in 10.6 s, 4 documents, 27 chunks, memory peaking at 357 MB.
+- **The smoke test:**
+
+  | Question | Tier | Model | In all |
+  |---|---|---|---|
+  | a GOLD question | GOLD | 2.9 s | 5.1 s |
+  | the breach question | SILVER, with the Gap card | 4.0 s | 6.2 s |
+  | AI-related data requests | BRONZE, with the data subject requests Gap | 5.8 s | 7.9 s |
+- **Demo step 4, on production's copy:**
+  - **reinstated:** its 4 chunks back in the index in 2.8 s, from stored vectors; listed UNAPPROVED · FLAGGED, with 4 obligations, the 90 days among them;
+  - **the breach question:** BRONZE, with the "unapproved source" and "instruction-like text in source" warnings. Its sources: the addendum's chunks 2 (0.583) and 3 (0.635), the retention policy's chunk 1, GDPR's chunk 15 and the addendum's chunk 1 (0.844);
+  - **the answer:** 72 hours under Art. 33 (in force), the retention policy as review overdue but still current, and the addendum's limits, the 90 days included, as not approved;
+  - **then retired again.**
+- **CI:** `07997b0` green on `upgrade` (run 47365030405, 616 passed).
