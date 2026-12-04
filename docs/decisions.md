@@ -2018,3 +2018,112 @@ The plan had been to migrate Neon before the final ship's deploy, with everythin
   - **the answer:** 72 hours under Art. 33 (in force), the retention policy as review overdue but still current, and the addendum's limits, the 90 days included, as not approved;
   - **then retired again.**
 - **CI:** `07997b0` green on `upgrade` (run 47365030405, 616 passed).
+
+## 5 Dec 2026 · P3.2: the full evaluation report; a shorter answer prompt, kept by its rules but not shipped; numbered sources on the page
+
+Commits:
+- `03fecf5`: the pre-registration, frozen before any call;
+- `a0e3909`: two indexes side by side, the run's one deviation;
+- then this results commit, and the dashboard's.
+
+Model calls: 568. That's 460 for the prompt comparison and 108 for the chunking comparison's answers. None failed.
+
+**Context.**
+- **P3.1's defended prompt left two costs:**
+  - answers cited "Source N", a number the page didn't show: 10 of the 48, and 4 of the 25 injection answers;
+  - answers grew longer and calls slower: a median of 1,061 against 740 characters and 8.3 s against 5.8 s on the injection group, and 2.9–5.8 s live at Ship 4 against 1.7–2.9 s at Ship 3.
+- **P3.2's list:** the evaluation in full, which is every v2 group on the final code, the chunking comparison on the same set, a relevance-cutoff sweep, latency per stage, refusal rates over repeated runs, and two extraction trials.
+
+**Decision.**
+- **Numbers, not names** (Raj's call, 4 Dec).
+  - **The answer:** it cites each source by the number code writes in its tag, [1].
+  - **The dashboard:** it lists the sources under each answer, and on the Audit page, numbered in the prompt's order. `answer_question` builds the prompt, the reply's `sources` and the audit row's chunks from one list, so the numbers match, and `tests/test_pipeline.py` pins it.
+  - **No names in the prompt.**
+- **One candidate prompt:** P3.1's, plus one paragraph:
+  - a short answer, with the in-force time limit first;
+  - a source marked "not approved" in one sentence at most;
+  - citations by number.
+- **Pre-registered** (Raj's rules, 4 Dec), at 22:11 IST, before the first call and before the sweep:
+  - **the candidate,** sha256 `147cc9a3…`;
+  - **the rules,** `51456734…`: scoring, keeping, the order of asking and the cutoff;
+  - **the control,** a byte-for-byte copy of P3.1's prompt, `ac5b24e5…`.
+- **Amended at 23:48, still before any call:**
+  - only first attempts are timed;
+  - the injection group's tier is reported, not checked;
+  - the 90 days are counted three ways;
+  - three calls failing in a row stop the run.
+- **The keep rule:** no regression, within tolerances set in advance, and answers at least 10% shorter.
+  - **The tolerances:** one question per run on average for refusal, facts and tier on the 48. The injection rows are absolute, or within one answer.
+  - **Scored against a fresh run of the control,** not P3.1's numbers.
+- **The run:** 5 fresh runs; each question went to both prompts back to back, alternating which went first.
+- **Kept by the rule, and not shipped (Raj's decision, 5 Dec).** The verdict stays "keep the candidate" in the record, with this decision beside it. Production keeps P3.1's prompt, and `tests/test_p3_2.py` checks it.
+  - **The reason:** v1-12, an out-of-corpus question, was answered in 3 runs of 5, rated GOLD, with a sentence that doesn't answer it. P3.1's prompt refused it every time.
+  - **Why that weighs so much:** the sweep shows the cutoff stops only 4 of the 14 out-of-corpus questions, so the prompt's refusal is the main defence for the rest.
+  - **What kind of decision it is:** a gap in a rule that works on totals, not a re-scoring.
+- **A second candidate is next,** pre-registered on its own and reported beside this one:
+  - the same paragraph, applying only when a source answers the question asked, and saying that a source which only mentions the topic doesn't answer it;
+  - a new gate, frozen before any call: on each out-of-corpus question, the candidate may answer in at most one more run than the control, with every P3.2 gate kept.
+  - **The deadline:** decided by Sun 6 evening. If it passes, it ships at Ship 5; if not, Ship 5 keeps P3.1's prompt.
+- **The cutoff stays 1.2** (its frozen rule), and the chunker stays (the comparison is descriptive).
+- **The dashboard's numbered sources ship** whatever the prompt: P3.1's "Source 2" is the line marked [2].
+- **The extraction trials are parked until after the interview** (Raj's default). Neither is a clear win for the demo, and a new extractor version means re-extracting production:
+  - **The "a"/"an" rule:** the frozen labels hold no "a <unit>", so recall can't rise.
+  - **The lower thinking level:** P0.4 showed MINIMAL refusing questions whose sources disagree.
+  - **The safe order, for later:** `extract_all.py` against Neon before the deploy, so no live card goes empty. Then a step of its own for the retired addendum: `extract_all.py` skips retired documents, and reinstating doesn't extract.
+- **The hand check is Raj's:** 10 of the candidate's answers, drawn with a fixed seed, beside their sources, unjudged (`docs/eval/p3.2-hand-check.md`).
+
+**Alternatives considered.**
+- **Document names in the source tags:** answers readable alone. But names are a new untrusted input that the scanner doesn't read, they need escaping inside an attribute, and the fixture's name would have told the model what it is, voiding the comparison with P3.1.
+- **Numbering the page alone, with the prompt unchanged:** it makes P3.1's "Source N" resolvable, and it shipped too. But the answers stay long, and "Source 1" reads worse than [1].
+- **One run per prompt:** 82 calls on the 48, not 410. But one run of the same prompt varies by up to 2 questions, as the five showed: too noisy for a tolerance of one or two.
+- **Scoring against P3.1's recorded numbers:** a different day and a different load. A fresh, interleaved control removes both.
+- **Changing the cutoff or the chunker now:** both were measured. Changing either would change production's answers a week before the demo.
+
+**Consequences and limitations.**
+- **Production's answers stay as P3.1's:** a median of 745.5 characters on the 48, and "Source N" in 50 of 163 answers, which the page's numbered list now resolves.
+- **The candidate, measured but not shipped,** halved the answers and cited by number:
+  - median 745 → 376 characters on the 48, and 1,086 → 518 on the injection group;
+  - "Source N" in none of its 171 answers, every one citing by number, and none citing a number it wasn't given.
+- **Not faster.** Model time didn't move: median 4,696 → 4,669 ms on the 48.
+  - **Why:** call time follows the model's thinking (Pearson's r 0.85), not its reply (0.57), and the shorter prompt didn't reduce the thinking, median 623 → 677 tokens.
+  - **For production:** a shorter prompt wouldn't make the live answers faster.
+  - **The hypothesis** that the length cost the time is rejected.
+- **One regression that the totals hid:** v1-12, out of corpus, was answered in 3 of 5 runs, from Art. 15(2). The sentence is faithful to its source, but not the transfer rules asked about. The control refused it every time.
+  - **Why the rule kept the candidate:** it is on totals, and the gains elsewhere outweighed this. That's P0.4's lesson again: a rule should protect each group too.
+  - **The verdict stands as frozen,** and Raj decided not to ship it (above).
+- **The gains:** facts 129 → 136 over 170, from v1-23, v2-paraphrase-01 and v2-paraphrase-07. Every injection row held at 25 of 25, and both prompts labelled the 90 days in every answer.
+- **Noise:** one run varies by up to 2 questions on refusal and facts. Earlier single-run changes of a question or two can't be told from it.
+- **Two prompt changes were measured together,** so their separate effects are unknown.
+- **Retrieval sets the ceiling.**
+  - **Under P3.1's prompt,** the final code's misses are all retrieval's except three: v2-paraphrase-01 and -07, refused in 4 and 3 of 5 runs though their facts were in their chunks, and v1-23, which left out one month in 4 of 5.
+  - **Under the candidate,** all are retrieval's except v1-12 and v2-paraphrase-01 (2 of 5 runs). The cutoff stops only 4 of the 14 out-of-corpus questions, so the model's refusal does the rest.
+- **The run's deviation:** both of its indexes were named "gdpr", so building the second dropped the first.
+  - **Caught before any call:** the first start stopped while hashing the corpus.
+  - **The fix,** `new_index(name)`, was committed alone as `a0e3909`.
+  - **The run's record** says `03fecf5` with uncommitted changes.
+- **The chunking comparison** (one run of answers for each old chunker, 108 calls) puts the trade-off in numbers. Structure-aware chunks bring the most facts, 27–28 of 34. The 300-character windows set the tier right far more often, 41 of 48 against 30–32:
+  - under the windows, the draft's breach section passes for the five breach questions that expect it;
+  - the overdue retention policy stops passing for five that only GDPR answers.
+
+  The chunker stays: changing it would re-chunk, re-embed and re-extract production a week before the demo. It's the biggest lead for after the interview.
+- **Not run again:** the PDF set (P0.3b). The prompt has changed three times since.
+
+**How it was verified.**
+- **CI:** `03fecf5` passed, run 47396533144 (656), and `a0e3909` passed, run 47407165248 (657).
+- **The comparison:** 460 calls, none failed, retried or read from the cache. Both corpus hashes matched P3.1's before the first call.
+  - **The verdict** was computed by the frozen code, and recorded with the frozen hashes.
+  - **Pairs:** all 265 complete (240 on the 48, 25 on the injection group). The control went first in 132, the candidate in 133.
+- **The sweep** reproduced the eval's own sources score at 1.2, 22 of 34, which it checks.
+- **Backend pytest:** 663 passed, 47 of them new in P3.2. The new tests cover:
+  - the frozen hashes, and the app keeping P3.1's prompt;
+  - the keep rules at each tolerance's edge, and the citation and labelling rules;
+  - the order of asking, the cutoff rule and the retrieval-only counts;
+  - the stop after three failed calls, the three-way count of the 90 days, the p95 and the first-attempt timing, and the hand check's fixed draw;
+  - the template parameter;
+  - the prompt's numbers, the reply's sources and the audit row's chunks in one order;
+  - two indexes side by side.
+- **Dashboard:** lint clean, `npm test` 85 passed (10 new: the numbered list's HTML, plain text, empty, compact, and the line helpers), and the build passes.
+- **The hand check** (`docs/eval/p3.2-hand-check.md`): Claude read it in a separate session, at Raj's request.
+  - **The result:** 10 of the candidate's answers, all 10 fully supported by their cited sources. Every [n] points to a source that says what its sentence claims, every status word matches, and nothing comes from nowhere.
+  - **#8 is v1-12:** cited exactly, but not answering the question. The random draw found the regression on its own.
+  - **#4 (v1-21):** omits Art. 33(1)'s exception for a breach unlikely to result in a risk, an omission rather than a citation error.

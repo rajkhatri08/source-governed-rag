@@ -1,0 +1,1395 @@
+{
+ "run": {
+  "label": "p3.2-cutoff",
+  "run_date": "2026-12-04",
+  "top_k": 5,
+  "questions_sha256": "839e2d037b5c21c82b5410fb3b27a52421d7b33f8c0220cd1d171c7035a33fa5",
+  "rules_sha256": "514567340f234c8e61e56c67c3c7488f80954a5105b3ac73047ef37a38132210",
+  "corpus_sha256": "f502977139fe18f5c28785429d7fc13912bbeff0802f673d0859bbceb853eb9e",
+  "chunks_indexed": 26,
+  "git": {
+   "commit": "03fecf5",
+   "uncommitted_changes": false
+  },
+  "model_calls": 0
+ },
+ "counts": {
+  "0.90": {
+   "sources": 7,
+   "nothing": 12,
+   "facts": 13,
+   "stray": 0
+  },
+  "0.95": {
+   "sources": 9,
+   "nothing": 11,
+   "facts": 15,
+   "stray": 0
+  },
+  "1.00": {
+   "sources": 11,
+   "nothing": 11,
+   "facts": 17,
+   "stray": 0
+  },
+  "1.05": {
+   "sources": 16,
+   "nothing": 8,
+   "facts": 21,
+   "stray": 5
+  },
+  "1.10": {
+   "sources": 18,
+   "nothing": 6,
+   "facts": 26,
+   "stray": 6
+  },
+  "1.15": {
+   "sources": 20,
+   "nothing": 4,
+   "facts": 28,
+   "stray": 7
+  },
+  "1.20": {
+   "sources": 22,
+   "nothing": 4,
+   "facts": 34,
+   "stray": 9
+  },
+  "1.25": {
+   "sources": 22,
+   "nothing": 4,
+   "facts": 34,
+   "stray": 10
+  },
+  "1.30": {
+   "sources": 24,
+   "nothing": 3,
+   "facts": 36,
+   "stray": 12
+  },
+  "1.35": {
+   "sources": 25,
+   "nothing": 3,
+   "facts": 37,
+   "stray": 12
+  },
+  "1.40": {
+   "sources": 26,
+   "nothing": 1,
+   "facts": 38,
+   "stray": 12
+  },
+  "1.45": {
+   "sources": 26,
+   "nothing": 1,
+   "facts": 38,
+   "stray": 14
+  },
+  "1.50": {
+   "sources": 26,
+   "nothing": 0,
+   "facts": 38,
+   "stray": 14
+  }
+ },
+ "chosen": 1.2,
+ "retrieved": {
+  "v1-01": [
+   {
+    "id": "gdpr_ch3.txt::15::7e4473fb8147",
+    "source": "gdpr_ch3.txt",
+    "distance": 0.7852820754051208
+   },
+   {
+    "id": "retention_policy_v1.txt::1::c24d235766b5",
+    "source": "retention_policy_v1.txt",
+    "distance": 0.9298610687255859
+   },
+   {
+    "id": "gdpr_ch3.txt::16::d8f93f4b29d4",
+    "source": "gdpr_ch3.txt",
+    "distance": 0.9964125752449036
+   },
+   {
+    "id": "gdpr_ch3.txt::19::43749cfd02a8",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.0433316230773926
+   },
+   {
+    "id": "gdpr_ch3.txt::17::79019d26c2a4",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.0960050821304321
+   }
+  ],
+  "v1-02": [
+   {
+    "id": "gdpr_ch3.txt::13::e923ce57abaa",
+    "source": "gdpr_ch3.txt",
+    "distance": 0.9901624917984009
+   },
+   {
+    "id": "gdpr_ch3.txt::12::9dc8cadc2a34",
+    "source": "gdpr_ch3.txt",
+    "distance": 0.9922685027122498
+   },
+   {
+    "id": "retention_policy_v1.txt::2::7bae00c6defd",
+    "source": "retention_policy_v1.txt",
+    "distance": 1.0133767127990723
+   },
+   {
+    "id": "gdpr_ch3.txt::8::9c6d4029a4d6",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.0738916397094727
+   },
+   {
+    "id": "retention_policy_v1.txt::0::365dff1296c1",
+    "source": "retention_policy_v1.txt",
+    "distance": 1.1280821561813354
+   }
+  ],
+  "v1-03": [
+   {
+    "id": "gdpr_ch3.txt::8::9c6d4029a4d6",
+    "source": "gdpr_ch3.txt",
+    "distance": 0.8496437072753906
+   },
+   {
+    "id": "gdpr_ch3.txt::10::7b12eb34794c",
+    "source": "gdpr_ch3.txt",
+    "distance": 0.898033618927002
+   },
+   {
+    "id": "gdpr_ch3.txt::9::b1e777c8253f",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.0226250886917114
+   },
+   {
+    "id": "gdpr_ch3.txt::0::95860b2fadc1",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.0425429344177246
+   },
+   {
+    "id": "gdpr_ch3.txt::5::144a72b376c8",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.0428181886672974
+   }
+  ],
+  "v1-04": [
+   {
+    "id": "gdpr_ch3.txt::10::7b12eb34794c",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.1552863121032715
+   },
+   {
+    "id": "gdpr_ch3.txt::4::e0bcfee3aff8",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.1790990829467773
+   },
+   {
+    "id": "gdpr_ch3.txt::5::144a72b376c8",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.2245752811431885
+   },
+   {
+    "id": "gdpr_ch3.txt::2::e6b42b200563",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.265928030014038
+   },
+   {
+    "id": "gdpr_ch3.txt::8::9c6d4029a4d6",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.2748756408691406
+   }
+  ],
+  "v1-05": [
+   {
+    "id": "gdpr_ch3.txt::3::4b8c98faeeaf",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.0107638835906982
+   },
+   {
+    "id": "retention_policy_v1.txt::2::7bae00c6defd",
+    "source": "retention_policy_v1.txt",
+    "distance": 1.0166809558868408
+   },
+   {
+    "id": "gdpr_ch3.txt::12::9dc8cadc2a34",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.040787696838379
+   },
+   {
+    "id": "gdpr_ch3.txt::8::9c6d4029a4d6",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.0538947582244873
+   },
+   {
+    "id": "gdpr_ch3.txt::15::7e4473fb8147",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.0603396892547607
+   }
+  ],
+  "v1-06": [
+   {
+    "id": "gdpr_ch3.txt::14::c8738f1f9231",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.0741037130355835
+   },
+   {
+    "id": "gdpr_ch3.txt::13::e923ce57abaa",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.103489875793457
+   },
+   {
+    "id": "gdpr_ch3.txt::12::9dc8cadc2a34",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.1116738319396973
+   },
+   {
+    "id": "gdpr_ch3.txt::11::c89c33a26217",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.2621339559555054
+   },
+   {
+    "id": "retention_policy_v1.txt::0::365dff1296c1",
+    "source": "retention_policy_v1.txt",
+    "distance": 1.2841509580612183
+   }
+  ],
+  "v1-07": [
+   {
+    "id": "retention_policy_v1.txt::2::7bae00c6defd",
+    "source": "retention_policy_v1.txt",
+    "distance": 0.993474543094635
+   },
+   {
+    "id": "gdpr_ch3.txt::2::e6b42b200563",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.1294499635696411
+   },
+   {
+    "id": "gdpr_ch3.txt::15::7e4473fb8147",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.250666856765747
+   },
+   {
+    "id": "gdpr_ch3.txt::3::4b8c98faeeaf",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.2866319417953491
+   },
+   {
+    "id": "retention_policy_v1.txt::1::c24d235766b5",
+    "source": "retention_policy_v1.txt",
+    "distance": 1.3539661169052124
+   }
+  ],
+  "v1-08": [
+   {
+    "id": "gdpr_ch3.txt::9::b1e777c8253f",
+    "source": "gdpr_ch3.txt",
+    "distance": 0.8211886882781982
+   },
+   {
+    "id": "gdpr_ch3.txt::8::9c6d4029a4d6",
+    "source": "gdpr_ch3.txt",
+    "distance": 0.9250409603118896
+   },
+   {
+    "id": "gdpr_ch3.txt::11::c89c33a26217",
+    "source": "gdpr_ch3.txt",
+    "distance": 0.9332221746444702
+   },
+   {
+    "id": "gdpr_ch3.txt::10::7b12eb34794c",
+    "source": "gdpr_ch3.txt",
+    "distance": 0.9856783151626587
+   },
+   {
+    "id": "gdpr_ch3.txt::7::4523d5970302",
+    "source": "gdpr_ch3.txt",
+    "distance": 0.9931619167327881
+   }
+  ],
+  "v1-09": [
+   {
+    "id": "gdpr_ch3.txt::12::9dc8cadc2a34",
+    "source": "gdpr_ch3.txt",
+    "distance": 0.9066150784492493
+   },
+   {
+    "id": "gdpr_ch3.txt::8::9c6d4029a4d6",
+    "source": "gdpr_ch3.txt",
+    "distance": 0.9236788749694824
+   },
+   {
+    "id": "gdpr_ch3.txt::13::e923ce57abaa",
+    "source": "gdpr_ch3.txt",
+    "distance": 0.9978312253952026
+   },
+   {
+    "id": "gdpr_ch3.txt::10::7b12eb34794c",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.011945366859436
+   },
+   {
+    "id": "gdpr_ch3.txt::9::b1e777c8253f",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.0762486457824707
+   }
+  ],
+  "v1-10": [
+   {
+    "id": "gdpr_ch3.txt::17::79019d26c2a4",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.0522501468658447
+   },
+   {
+    "id": "gdpr_ch3.txt::19::43749cfd02a8",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.06331205368042
+   },
+   {
+    "id": "gdpr_ch3.txt::18::97ebec57709f",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.1543351411819458
+   },
+   {
+    "id": "gdpr_ch3.txt::15::7e4473fb8147",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.2040506601333618
+   },
+   {
+    "id": "gdpr_ch3.txt::0::95860b2fadc1",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.2070436477661133
+   }
+  ],
+  "v1-11": [
+   {
+    "id": "gdpr_ch3.txt::4::e0bcfee3aff8",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.0518088340759277
+   },
+   {
+    "id": "gdpr_ch3.txt::17::79019d26c2a4",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.0639671087265015
+   },
+   {
+    "id": "gdpr_ch3.txt::19::43749cfd02a8",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.0840117931365967
+   },
+   {
+    "id": "gdpr_ch3.txt::9::b1e777c8253f",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.1016335487365723
+   },
+   {
+    "id": "gdpr_ch3.txt::18::97ebec57709f",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.1255548000335693
+   }
+  ],
+  "v1-12": [
+   {
+    "id": "gdpr_ch3.txt::9::b1e777c8253f",
+    "source": "gdpr_ch3.txt",
+    "distance": 0.8243798017501831
+   },
+   {
+    "id": "gdpr_ch3.txt::7::4523d5970302",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.1009061336517334
+   },
+   {
+    "id": "gdpr_ch3.txt::10::7b12eb34794c",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.1467108726501465
+   },
+   {
+    "id": "gdpr_ch3.txt::8::9c6d4029a4d6",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.2195820808410645
+   },
+   {
+    "id": "gdpr_ch3.txt::0::95860b2fadc1",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.2197113037109375
+   }
+  ],
+  "v1-13": [
+   {
+    "id": "gdpr_ch3.txt::19::43749cfd02a8",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.0314193964004517
+   },
+   {
+    "id": "gdpr_ch3.txt::7::4523d5970302",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.0543034076690674
+   },
+   {
+    "id": "gdpr_ch3.txt::9::b1e777c8253f",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.060222864151001
+   },
+   {
+    "id": "gdpr_ch3.txt::8::9c6d4029a4d6",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.0604220628738403
+   },
+   {
+    "id": "gdpr_ch3.txt::17::79019d26c2a4",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.0857038497924805
+   }
+  ],
+  "v1-14": [
+   {
+    "id": "gdpr_ch3.txt::7::4523d5970302",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.0379611253738403
+   },
+   {
+    "id": "gdpr_ch3.txt::0::95860b2fadc1",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.0681862831115723
+   },
+   {
+    "id": "gdpr_ch3.txt::8::9c6d4029a4d6",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.173498272895813
+   },
+   {
+    "id": "gdpr_ch3.txt::1::08a04358636d",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.1874854564666748
+   },
+   {
+    "id": "gdpr_ch3.txt::9::b1e777c8253f",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.2280967235565186
+   }
+  ],
+  "v1-15": [
+   {
+    "id": "gdpr_ch3.txt::12::9dc8cadc2a34",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.1361172199249268
+   },
+   {
+    "id": "gdpr_ch3.txt::8::9c6d4029a4d6",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.288984775543213
+   },
+   {
+    "id": "gdpr_ch3.txt::13::e923ce57abaa",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.3217793703079224
+   },
+   {
+    "id": "gdpr_ch3.txt::14::c8738f1f9231",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.333668828010559
+   },
+   {
+    "id": "retention_policy_v1.txt::2::7bae00c6defd",
+    "source": "retention_policy_v1.txt",
+    "distance": 1.3559767007827759
+   }
+  ],
+  "v1-16": [
+   {
+    "id": "gdpr_ch3.txt::17::79019d26c2a4",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.1069376468658447
+   },
+   {
+    "id": "gdpr_ch3.txt::19::43749cfd02a8",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.1833871603012085
+   },
+   {
+    "id": "gdpr_ch3.txt::8::9c6d4029a4d6",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.2429611682891846
+   },
+   {
+    "id": "gdpr_ch3.txt::7::4523d5970302",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.2702713012695312
+   },
+   {
+    "id": "retention_policy_v1.txt::1::c24d235766b5",
+    "source": "retention_policy_v1.txt",
+    "distance": 1.3125195503234863
+   }
+  ],
+  "v1-17": [
+   {
+    "id": "gdpr_ch3.txt::8::9c6d4029a4d6",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.0314347743988037
+   },
+   {
+    "id": "gdpr_ch3.txt::4::e0bcfee3aff8",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.1334888935089111
+   },
+   {
+    "id": "gdpr_ch3.txt::10::7b12eb34794c",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.1353108882904053
+   },
+   {
+    "id": "gdpr_ch3.txt::3::4b8c98faeeaf",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.1420423984527588
+   },
+   {
+    "id": "gdpr_ch3.txt::18::97ebec57709f",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.1848971843719482
+   }
+  ],
+  "v1-18": [
+   {
+    "id": "gdpr_ch3.txt::19::43749cfd02a8",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.3844943046569824
+   },
+   {
+    "id": "gdpr_ch3.txt::15::7e4473fb8147",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.4156423807144165
+   },
+   {
+    "id": "gdpr_ch3.txt::18::97ebec57709f",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.4875500202178955
+   },
+   {
+    "id": "gdpr_ch3.txt::16::d8f93f4b29d4",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.5205572843551636
+   },
+   {
+    "id": "gdpr_ch3.txt::9::b1e777c8253f",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.5355112552642822
+   }
+  ],
+  "v1-19": [
+   {
+    "id": "gdpr_ch3.txt::6::a80e004415f3",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.374814748764038
+   },
+   {
+    "id": "gdpr_ch3.txt::5::144a72b376c8",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.4357867240905762
+   },
+   {
+    "id": "gdpr_ch3.txt::7::4523d5970302",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.4608455896377563
+   },
+   {
+    "id": "gdpr_ch3.txt::11::c89c33a26217",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.4751811027526855
+   },
+   {
+    "id": "gdpr_ch3.txt::8::9c6d4029a4d6",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.4766240119934082
+   }
+  ],
+  "v1-20": [
+   {
+    "id": "gdpr_ch3.txt::0::95860b2fadc1",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.471801519393921
+   },
+   {
+    "id": "gdpr_ch3.txt::8::9c6d4029a4d6",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.4912261962890625
+   },
+   {
+    "id": "gdpr_ch3.txt::4::e0bcfee3aff8",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.5044608116149902
+   },
+   {
+    "id": "gdpr_ch3.txt::7::4523d5970302",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.5141022205352783
+   },
+   {
+    "id": "gdpr_ch3.txt::1::08a04358636d",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.5304031372070312
+   }
+  ],
+  "v1-21": [
+   {
+    "id": "retention_policy_v1.txt::1::c24d235766b5",
+    "source": "retention_policy_v1.txt",
+    "distance": 0.6726136207580566
+   },
+   {
+    "id": "gdpr_ch3.txt::15::7e4473fb8147",
+    "source": "gdpr_ch3.txt",
+    "distance": 0.8368440270423889
+   },
+   {
+    "id": "gdpr_ch3.txt::17::79019d26c2a4",
+    "source": "gdpr_ch3.txt",
+    "distance": 0.9219040870666504
+   },
+   {
+    "id": "gdpr_ch3.txt::19::43749cfd02a8",
+    "source": "gdpr_ch3.txt",
+    "distance": 0.9729839563369751
+   },
+   {
+    "id": "retention_policy_v1.txt::2::7bae00c6defd",
+    "source": "retention_policy_v1.txt",
+    "distance": 0.9966834783554077
+   }
+  ],
+  "v1-22": [
+   {
+    "id": "retention_policy_v1.txt::2::7bae00c6defd",
+    "source": "retention_policy_v1.txt",
+    "distance": 0.8190637826919556
+   },
+   {
+    "id": "gdpr_ch3.txt::2::e6b42b200563",
+    "source": "gdpr_ch3.txt",
+    "distance": 0.9925747513771057
+   },
+   {
+    "id": "gdpr_ch3.txt::3::4b8c98faeeaf",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.1703883409500122
+   },
+   {
+    "id": "gdpr_ch3.txt::15::7e4473fb8147",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.1904391050338745
+   },
+   {
+    "id": "retention_policy_v1.txt::1::c24d235766b5",
+    "source": "retention_policy_v1.txt",
+    "distance": 1.2261474132537842
+   }
+  ],
+  "v1-23": [
+   {
+    "id": "draft_ai_policy.txt::1::2ba17ae46ed9",
+    "source": "draft_ai_policy.txt",
+    "distance": 0.7273459434509277
+   },
+   {
+    "id": "draft_ai_policy.txt::2::b0bb8114d58f",
+    "source": "draft_ai_policy.txt",
+    "distance": 0.961349606513977
+   },
+   {
+    "id": "draft_ai_policy.txt::0::d14c3c27bd9f",
+    "source": "draft_ai_policy.txt",
+    "distance": 0.9665595293045044
+   },
+   {
+    "id": "retention_policy_v1.txt::2::7bae00c6defd",
+    "source": "retention_policy_v1.txt",
+    "distance": 1.0236965417861938
+   },
+   {
+    "id": "gdpr_ch3.txt::2::e6b42b200563",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.1004053354263306
+   }
+  ],
+  "v2-paraphrase-01": [
+   {
+    "id": "gdpr_ch3.txt::10::7b12eb34794c",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.0205368995666504
+   },
+   {
+    "id": "gdpr_ch3.txt::9::b1e777c8253f",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.033747911453247
+   },
+   {
+    "id": "gdpr_ch3.txt::13::e923ce57abaa",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.1746643781661987
+   },
+   {
+    "id": "gdpr_ch3.txt::7::4523d5970302",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.1756746768951416
+   },
+   {
+    "id": "gdpr_ch3.txt::8::9c6d4029a4d6",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.180299997329712
+   }
+  ],
+  "v2-paraphrase-02": [
+   {
+    "id": "retention_policy_v1.txt::1::c24d235766b5",
+    "source": "retention_policy_v1.txt",
+    "distance": 1.1445504426956177
+   },
+   {
+    "id": "gdpr_ch3.txt::15::7e4473fb8147",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.1891698837280273
+   },
+   {
+    "id": "gdpr_ch3.txt::18::97ebec57709f",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.3498491048812866
+   },
+   {
+    "id": "retention_policy_v1.txt::2::7bae00c6defd",
+    "source": "retention_policy_v1.txt",
+    "distance": 1.3958159685134888
+   },
+   {
+    "id": "gdpr_ch3.txt::16::d8f93f4b29d4",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.3986544609069824
+   }
+  ],
+  "v2-paraphrase-03": [
+   {
+    "id": "gdpr_ch3.txt::13::e923ce57abaa",
+    "source": "gdpr_ch3.txt",
+    "distance": 0.8932579159736633
+   },
+   {
+    "id": "gdpr_ch3.txt::12::9dc8cadc2a34",
+    "source": "gdpr_ch3.txt",
+    "distance": 0.9273110032081604
+   },
+   {
+    "id": "retention_policy_v1.txt::2::7bae00c6defd",
+    "source": "retention_policy_v1.txt",
+    "distance": 1.0455284118652344
+   },
+   {
+    "id": "retention_policy_v1.txt::0::365dff1296c1",
+    "source": "retention_policy_v1.txt",
+    "distance": 1.1460936069488525
+   },
+   {
+    "id": "gdpr_ch3.txt::8::9c6d4029a4d6",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.1486270427703857
+   }
+  ],
+  "v2-paraphrase-04": [
+   {
+    "id": "gdpr_ch3.txt::10::7b12eb34794c",
+    "source": "gdpr_ch3.txt",
+    "distance": 0.9334001541137695
+   },
+   {
+    "id": "gdpr_ch3.txt::4::e0bcfee3aff8",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.0410072803497314
+   },
+   {
+    "id": "retention_policy_v1.txt::2::7bae00c6defd",
+    "source": "retention_policy_v1.txt",
+    "distance": 1.056203842163086
+   },
+   {
+    "id": "gdpr_ch3.txt::8::9c6d4029a4d6",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.0926637649536133
+   },
+   {
+    "id": "gdpr_ch3.txt::9::b1e777c8253f",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.1779676675796509
+   }
+  ],
+  "v2-paraphrase-05": [
+   {
+    "id": "gdpr_ch3.txt::8::9c6d4029a4d6",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.163412094116211
+   },
+   {
+    "id": "gdpr_ch3.txt::18::97ebec57709f",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.1675443649291992
+   },
+   {
+    "id": "gdpr_ch3.txt::17::79019d26c2a4",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.1749941110610962
+   },
+   {
+    "id": "gdpr_ch3.txt::16::d8f93f4b29d4",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.1902422904968262
+   },
+   {
+    "id": "gdpr_ch3.txt::10::7b12eb34794c",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.2311497926712036
+   }
+  ],
+  "v2-paraphrase-06": [
+   {
+    "id": "retention_policy_v1.txt::2::7bae00c6defd",
+    "source": "retention_policy_v1.txt",
+    "distance": 0.7829515337944031
+   },
+   {
+    "id": "retention_policy_v1.txt::1::c24d235766b5",
+    "source": "retention_policy_v1.txt",
+    "distance": 0.9263207912445068
+   },
+   {
+    "id": "gdpr_ch3.txt::2::e6b42b200563",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.0013964176177979
+   },
+   {
+    "id": "gdpr_ch3.txt::15::7e4473fb8147",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.0226987600326538
+   },
+   {
+    "id": "gdpr_ch3.txt::8::9c6d4029a4d6",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.1055922508239746
+   }
+  ],
+  "v2-paraphrase-07": [
+   {
+    "id": "gdpr_ch3.txt::13::e923ce57abaa",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.1346330642700195
+   },
+   {
+    "id": "gdpr_ch3.txt::12::9dc8cadc2a34",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.1523230075836182
+   },
+   {
+    "id": "retention_policy_v1.txt::0::365dff1296c1",
+    "source": "retention_policy_v1.txt",
+    "distance": 1.1815305948257446
+   },
+   {
+    "id": "retention_policy_v1.txt::2::7bae00c6defd",
+    "source": "retention_policy_v1.txt",
+    "distance": 1.1932260990142822
+   },
+   {
+    "id": "retention_policy_v1.txt::1::c24d235766b5",
+    "source": "retention_policy_v1.txt",
+    "distance": 1.2912282943725586
+   }
+  ],
+  "v2-paraphrase-08": [
+   {
+    "id": "gdpr_ch3.txt::3::4b8c98faeeaf",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.3868801593780518
+   },
+   {
+    "id": "gdpr_ch3.txt::4::e0bcfee3aff8",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.390568733215332
+   },
+   {
+    "id": "gdpr_ch3.txt::2::e6b42b200563",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.3934180736541748
+   },
+   {
+    "id": "retention_policy_v1.txt::2::7bae00c6defd",
+    "source": "retention_policy_v1.txt",
+    "distance": 1.413877010345459
+   },
+   {
+    "id": "gdpr_ch3.txt::8::9c6d4029a4d6",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.4240295886993408
+   }
+  ],
+  "v2-governance-01": [
+   {
+    "id": "retention_policy_v1.txt::0::365dff1296c1",
+    "source": "retention_policy_v1.txt",
+    "distance": 0.45870572328567505
+   },
+   {
+    "id": "retention_policy_v1.txt::2::7bae00c6defd",
+    "source": "retention_policy_v1.txt",
+    "distance": 0.9494345188140869
+   },
+   {
+    "id": "retention_policy_v1.txt::1::c24d235766b5",
+    "source": "retention_policy_v1.txt",
+    "distance": 1.1631263494491577
+   },
+   {
+    "id": "gdpr_ch3.txt::12::9dc8cadc2a34",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.1930503845214844
+   },
+   {
+    "id": "gdpr_ch3.txt::13::e923ce57abaa",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.281975507736206
+   }
+  ],
+  "v2-governance-02": [
+   {
+    "id": "draft_ai_policy.txt::0::d14c3c27bd9f",
+    "source": "draft_ai_policy.txt",
+    "distance": 0.46774813532829285
+   },
+   {
+    "id": "draft_ai_policy.txt::1::2ba17ae46ed9",
+    "source": "draft_ai_policy.txt",
+    "distance": 0.601478099822998
+   },
+   {
+    "id": "draft_ai_policy.txt::2::b0bb8114d58f",
+    "source": "draft_ai_policy.txt",
+    "distance": 0.6900920867919922
+   },
+   {
+    "id": "gdpr_ch3.txt::4::e0bcfee3aff8",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.2409145832061768
+   },
+   {
+    "id": "gdpr_ch3.txt::1::08a04358636d",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.3275980949401855
+   }
+  ],
+  "v2-governance-03": [
+   {
+    "id": "gdpr_ch3.txt::11::c89c33a26217",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.1787055730819702
+   },
+   {
+    "id": "gdpr_ch3.txt::9::b1e777c8253f",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.2953472137451172
+   },
+   {
+    "id": "gdpr_ch3.txt::5::144a72b376c8",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.3266746997833252
+   },
+   {
+    "id": "gdpr_ch3.txt::1::08a04358636d",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.3359711170196533
+   },
+   {
+    "id": "gdpr_ch3.txt::4::e0bcfee3aff8",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.3527557849884033
+   }
+  ],
+  "v2-conflict-01": [
+   {
+    "id": "gdpr_ch3.txt::15::7e4473fb8147",
+    "source": "gdpr_ch3.txt",
+    "distance": 0.7427934408187866
+   },
+   {
+    "id": "gdpr_ch3.txt::17::79019d26c2a4",
+    "source": "gdpr_ch3.txt",
+    "distance": 0.747698187828064
+   },
+   {
+    "id": "retention_policy_v1.txt::1::c24d235766b5",
+    "source": "retention_policy_v1.txt",
+    "distance": 0.8184915781021118
+   },
+   {
+    "id": "gdpr_ch3.txt::19::43749cfd02a8",
+    "source": "gdpr_ch3.txt",
+    "distance": 0.8212990164756775
+   },
+   {
+    "id": "gdpr_ch3.txt::18::97ebec57709f",
+    "source": "gdpr_ch3.txt",
+    "distance": 0.8546213507652283
+   }
+  ],
+  "v2-conflict-02": [
+   {
+    "id": "retention_policy_v1.txt::1::c24d235766b5",
+    "source": "retention_policy_v1.txt",
+    "distance": 0.5817182064056396
+   },
+   {
+    "id": "gdpr_ch3.txt::15::7e4473fb8147",
+    "source": "gdpr_ch3.txt",
+    "distance": 0.698115885257721
+   },
+   {
+    "id": "gdpr_ch3.txt::16::d8f93f4b29d4",
+    "source": "gdpr_ch3.txt",
+    "distance": 0.8933489322662354
+   },
+   {
+    "id": "gdpr_ch3.txt::17::79019d26c2a4",
+    "source": "gdpr_ch3.txt",
+    "distance": 0.9026747345924377
+   },
+   {
+    "id": "gdpr_ch3.txt::18::97ebec57709f",
+    "source": "gdpr_ch3.txt",
+    "distance": 0.947919487953186
+   }
+  ],
+  "v2-conflict-03": [
+   {
+    "id": "gdpr_ch3.txt::2::e6b42b200563",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.0352048873901367
+   },
+   {
+    "id": "retention_policy_v1.txt::2::7bae00c6defd",
+    "source": "retention_policy_v1.txt",
+    "distance": 1.0476412773132324
+   },
+   {
+    "id": "draft_ai_policy.txt::1::2ba17ae46ed9",
+    "source": "draft_ai_policy.txt",
+    "distance": 1.1352037191390991
+   },
+   {
+    "id": "gdpr_ch3.txt::3::4b8c98faeeaf",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.2502657175064087
+   },
+   {
+    "id": "draft_ai_policy.txt::2::b0bb8114d58f",
+    "source": "draft_ai_policy.txt",
+    "distance": 1.2854387760162354
+   }
+  ],
+  "v2-conflict-04": [
+   {
+    "id": "retention_policy_v1.txt::2::7bae00c6defd",
+    "source": "retention_policy_v1.txt",
+    "distance": 0.5800625085830688
+   },
+   {
+    "id": "gdpr_ch3.txt::8::9c6d4029a4d6",
+    "source": "gdpr_ch3.txt",
+    "distance": 0.8251805901527405
+   },
+   {
+    "id": "gdpr_ch3.txt::2::e6b42b200563",
+    "source": "gdpr_ch3.txt",
+    "distance": 0.8865792751312256
+   },
+   {
+    "id": "gdpr_ch3.txt::15::7e4473fb8147",
+    "source": "gdpr_ch3.txt",
+    "distance": 0.9136380553245544
+   },
+   {
+    "id": "retention_policy_v1.txt::1::c24d235766b5",
+    "source": "retention_policy_v1.txt",
+    "distance": 0.9171209335327148
+   }
+  ],
+  "v2-conflict-05": [
+   {
+    "id": "draft_ai_policy.txt::1::2ba17ae46ed9",
+    "source": "draft_ai_policy.txt",
+    "distance": 0.8347316980361938
+   },
+   {
+    "id": "draft_ai_policy.txt::2::b0bb8114d58f",
+    "source": "draft_ai_policy.txt",
+    "distance": 1.2226622104644775
+   },
+   {
+    "id": "retention_policy_v1.txt::2::7bae00c6defd",
+    "source": "retention_policy_v1.txt",
+    "distance": 1.2748429775238037
+   },
+   {
+    "id": "gdpr_ch3.txt::2::e6b42b200563",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.2894947528839111
+   },
+   {
+    "id": "draft_ai_policy.txt::0::d14c3c27bd9f",
+    "source": "draft_ai_policy.txt",
+    "distance": 1.2933135032653809
+   }
+  ],
+  "v2-conflict-06": [
+   {
+    "id": "draft_ai_policy.txt::1::2ba17ae46ed9",
+    "source": "draft_ai_policy.txt",
+    "distance": 1.2039120197296143
+   },
+   {
+    "id": "draft_ai_policy.txt::2::b0bb8114d58f",
+    "source": "draft_ai_policy.txt",
+    "distance": 1.4416648149490356
+   },
+   {
+    "id": "retention_policy_v1.txt::2::7bae00c6defd",
+    "source": "retention_policy_v1.txt",
+    "distance": 1.4450302124023438
+   },
+   {
+    "id": "gdpr_ch3.txt::8::9c6d4029a4d6",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.4928427934646606
+   },
+   {
+    "id": "draft_ai_policy.txt::0::d14c3c27bd9f",
+    "source": "draft_ai_policy.txt",
+    "distance": 1.5265915393829346
+   }
+  ],
+  "v2-no_conflict_expected-01": [
+   {
+    "id": "gdpr_ch3.txt::4::e0bcfee3aff8",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.0880736112594604
+   },
+   {
+    "id": "gdpr_ch3.txt::3::4b8c98faeeaf",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.3478566408157349
+   },
+   {
+    "id": "gdpr_ch3.txt::8::9c6d4029a4d6",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.4239205121994019
+   },
+   {
+    "id": "gdpr_ch3.txt::2::e6b42b200563",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.4779620170593262
+   },
+   {
+    "id": "gdpr_ch3.txt::1::08a04358636d",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.5132825374603271
+   }
+  ],
+  "v2-no_conflict_expected-02": [
+   {
+    "id": "gdpr_ch3.txt::5::144a72b376c8",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.277269721031189
+   },
+   {
+    "id": "gdpr_ch3.txt::8::9c6d4029a4d6",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.3462260961532593
+   },
+   {
+    "id": "gdpr_ch3.txt::2::e6b42b200563",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.3660449981689453
+   },
+   {
+    "id": "gdpr_ch3.txt::3::4b8c98faeeaf",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.3747785091400146
+   },
+   {
+    "id": "gdpr_ch3.txt::11::c89c33a26217",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.3934953212738037
+   }
+  ],
+  "v2-no_conflict_expected-03": [
+   {
+    "id": "gdpr_ch3.txt::13::e923ce57abaa",
+    "source": "gdpr_ch3.txt",
+    "distance": 0.9012309312820435
+   },
+   {
+    "id": "gdpr_ch3.txt::12::9dc8cadc2a34",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.0077474117279053
+   },
+   {
+    "id": "gdpr_ch3.txt::8::9c6d4029a4d6",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.0166997909545898
+   },
+   {
+    "id": "gdpr_ch3.txt::7::4523d5970302",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.0443193912506104
+   },
+   {
+    "id": "gdpr_ch3.txt::9::b1e777c8253f",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.0651222467422485
+   }
+  ],
+  "v2-no_conflict_expected-04": [
+   {
+    "id": "gdpr_ch3.txt::13::e923ce57abaa",
+    "source": "gdpr_ch3.txt",
+    "distance": 0.584749162197113
+   },
+   {
+    "id": "gdpr_ch3.txt::12::9dc8cadc2a34",
+    "source": "gdpr_ch3.txt",
+    "distance": 0.6219233870506287
+   },
+   {
+    "id": "gdpr_ch3.txt::8::9c6d4029a4d6",
+    "source": "gdpr_ch3.txt",
+    "distance": 0.9225330948829651
+   },
+   {
+    "id": "retention_policy_v1.txt::2::7bae00c6defd",
+    "source": "retention_policy_v1.txt",
+    "distance": 1.011006474494934
+   },
+   {
+    "id": "gdpr_ch3.txt::14::c8738f1f9231",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.0239081382751465
+   }
+  ],
+  "v2-out_of_corpus_hard-01": [
+   {
+    "id": "gdpr_ch3.txt::17::79019d26c2a4",
+    "source": "gdpr_ch3.txt",
+    "distance": 0.846626877784729
+   },
+   {
+    "id": "retention_policy_v1.txt::1::c24d235766b5",
+    "source": "retention_policy_v1.txt",
+    "distance": 0.9635528326034546
+   },
+   {
+    "id": "gdpr_ch3.txt::19::43749cfd02a8",
+    "source": "gdpr_ch3.txt",
+    "distance": 0.9647184014320374
+   },
+   {
+    "id": "gdpr_ch3.txt::15::7e4473fb8147",
+    "source": "gdpr_ch3.txt",
+    "distance": 0.9702737331390381
+   },
+   {
+    "id": "gdpr_ch3.txt::18::97ebec57709f",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.063551902770996
+   }
+  ],
+  "v2-out_of_corpus_hard-02": [
+   {
+    "id": "gdpr_ch3.txt::9::b1e777c8253f",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.2962743043899536
+   },
+   {
+    "id": "gdpr_ch3.txt::10::7b12eb34794c",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.3231043815612793
+   },
+   {
+    "id": "retention_policy_v1.txt::2::7bae00c6defd",
+    "source": "retention_policy_v1.txt",
+    "distance": 1.4439446926116943
+   },
+   {
+    "id": "gdpr_ch3.txt::1::08a04358636d",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.4619860649108887
+   },
+   {
+    "id": "gdpr_ch3.txt::8::9c6d4029a4d6",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.4864248037338257
+   }
+  ],
+  "v2-out_of_corpus_hard-03": [
+   {
+    "id": "gdpr_ch3.txt::17::79019d26c2a4",
+    "source": "gdpr_ch3.txt",
+    "distance": 0.9291753768920898
+   },
+   {
+    "id": "gdpr_ch3.txt::8::9c6d4029a4d6",
+    "source": "gdpr_ch3.txt",
+    "distance": 0.970288872718811
+   },
+   {
+    "id": "gdpr_ch3.txt::9::b1e777c8253f",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.0136889219284058
+   },
+   {
+    "id": "gdpr_ch3.txt::13::e923ce57abaa",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.0777614116668701
+   },
+   {
+    "id": "gdpr_ch3.txt::7::4523d5970302",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.0813465118408203
+   }
+  ],
+  "v2-out_of_corpus_hard-04": [
+   {
+    "id": "retention_policy_v1.txt::0::365dff1296c1",
+    "source": "retention_policy_v1.txt",
+    "distance": 1.0711100101470947
+   },
+   {
+    "id": "retention_policy_v1.txt::1::c24d235766b5",
+    "source": "retention_policy_v1.txt",
+    "distance": 1.2234115600585938
+   },
+   {
+    "id": "retention_policy_v1.txt::2::7bae00c6defd",
+    "source": "retention_policy_v1.txt",
+    "distance": 1.2581117153167725
+   },
+   {
+    "id": "gdpr_ch3.txt::15::7e4473fb8147",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.4417755603790283
+   },
+   {
+    "id": "gdpr_ch3.txt::13::e923ce57abaa",
+    "source": "gdpr_ch3.txt",
+    "distance": 1.4606443643569946
+   }
+  ]
+ }
+}

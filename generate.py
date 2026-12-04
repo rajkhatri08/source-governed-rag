@@ -21,6 +21,9 @@ HTTP_OPTIONS = types.HttpOptions(timeout=60_000)
 # From P3.1 (prompt-injection resistance, docs/eval/injection.md) each source is wrapped in a tag that code writes,
 # with its standing, and its text is escaped: what a document says can't pass for an instruction from the system, close
 # its own source, or give itself a standing. Answers still come from the sources alone, and the tier from govern.py.
+# P3.2 measured a shorter candidate that cites by number (evals/p3_2_prompts.py). Its rules kept it, but it isn't used:
+# it answered an out-of-corpus question in 3 runs of 5, which this prompt refused every time (Raj's decision, 5 Dec;
+# docs/eval/p3.2.md).
 PROMPT_TEMPLATE = """Answer the question using only the sources below.
 If the sources do not contain the answer, reply with exactly NO_ANSWER_IN_CONTEXT and nothing else.
 

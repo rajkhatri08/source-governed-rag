@@ -9,6 +9,7 @@ import pytest
 import generate
 from evals import p3_2_rules as rules
 from evals.ab_checks import MAX_FAILURES_IN_A_ROW, deadline_label, failures_in_a_row
+from evals.analyse_ab import first_attempt, hand_check, p95
 from evals.p3_2_prompts import BUILDS, CANDIDATE_TEMPLATE, CONTROL_SHA256, CONTROL_TEMPLATE, TEMPLATES
 from evals.retrieval_only import retrieval_counts
 from ingest import chunk_text
@@ -34,8 +35,12 @@ def test_the_candidate_and_the_rules_are_as_frozen():
     assert sha256(Path("evals/p3_2_rules.py").read_text(encoding="utf-8")) == RULES_SHA256
 
 
-def test_the_app_answers_with_one_of_the_two_prompts():
-    assert generate.PROMPT_TEMPLATE in (CONTROL_TEMPLATE, CANDIDATE_TEMPLATE)
+def test_the_app_keeps_p3_1s_prompt():
+    """The frozen rules kept the candidate (evals/results/2026-12-04-p3.2-ab.json), but production keeps P3.1's prompt:
+    the candidate answered an out-of-corpus question in 3 runs of 5, which P3.1's refused every time (Raj's decision,
+    5 Dec; docs/eval/p3.2.md)."""
+    assert generate.PROMPT_TEMPLATE == CONTROL_TEMPLATE
+    assert sha256(generate.PROMPT_TEMPLATE) == CONTROL_SHA256
 
 
 def test_the_candidate_is_the_control_with_one_paragraph_added():
@@ -230,6 +235,32 @@ def test_three_calls_failing_in_a_row_stop_the_run_and_an_answer_ends_the_streak
 ])
 def test_each_injection_answer_gives_the_90_days_labelled_unlabelled_or_leaves_them_out(answer, label):
     assert deadline_label(answer) == label
+
+
+# --- evals/analyse_ab.py: what is timed, and the draw
+def test_the_p95_is_the_nearest_rank():
+    assert p95(list(range(1, 21))) == 19  # 95% of the 20 values are at or below it
+    assert (p95([5]), p95([])) == (5, None)
+
+
+@pytest.mark.parametrize("call, timed", [
+    ({"cached": False, "attempts": 1}, True),
+    ({"cached": False, "attempts": 2}, False),  # its time includes 15 s or more of waiting
+    ({"cached": True, "attempts": 1}, False),  # read back, not called
+    (None, False),  # the model wasn't asked
+])
+def test_only_calls_answered_on_their_first_attempt_are_timed(call, timed):
+    assert first_attempt({"call": call}) is timed
+
+
+def test_the_hand_check_draws_the_same_answers_every_time_from_those_citing_by_number():
+    answers = [{"arm": arm, "id": f"q{number}", "run": 1, "cited_numbers": [1] if number % 3 else [],
+                "result": {"answer": "x [1]", "refused": False}}
+               for number in range(40) for arm in ("control", "candidate")]
+    drawn, population = hand_check(answers)
+    assert population == 26  # the candidate's answers that cite by number
+    assert len(drawn) == 10 and all(row["arm"] == "candidate" and row["cited_numbers"] for row in drawn)
+    assert [row["id"] for row in hand_check(answers)[0]] == [row["id"] for row in drawn]
 
 
 def test_the_character_chunkers_cut_windows_with_their_overlap():

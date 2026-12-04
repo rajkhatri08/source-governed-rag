@@ -119,18 +119,19 @@ def summaries(rows: list[dict], arm: str) -> dict:
 
 
 def write_final(arm: str, path: Path) -> None:
-    """evals/results/final.json: the kept prompt's answers from an A/B results file, with its hashes and verdict, and
-    each question's refusals over the runs (P3.2's item 7)."""
+    """evals/results/final.json: the kept prompt's counts from an A/B results file, with its hashes and verdict, and
+    each question's refusals over the runs (P3.2's item 7). The answers themselves stay in the A/B file it names."""
     record = json.loads(path.read_text())
     rows = [row for row in record["rows"] if row["arm"] == arm]
     refusals = {}
     for row in rows:
         refusals.setdefault(row["id"], []).append(None if row["result"] is None else row["result"]["refused"])
     final = {"from": path.name, "prompt": arm, "run": record["run"], "verdict": record["verdict"],
-             "summary": record["summaries"][arm], "refusals_by_question": refusals, "rows": rows}
+             "summary": record["summaries"][arm], "refusals_by_question": refusals,
+             "deadline_counts": record["deadline_counts"][arm]}
     out = run_eval.RESULTS_DIR / "final.json"
     out.write_text(json.dumps(final, indent=1))
-    print(f"wrote {out}: the {arm} prompt's {len(rows)} answers from {path.name}")
+    print(f"wrote {out}: the {arm} prompt's counts over its {len(rows)} answers, from {path.name}")
 
 
 def main() -> None:

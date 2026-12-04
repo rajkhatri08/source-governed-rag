@@ -88,25 +88,27 @@ A chunk's id is `{filename}::{position}::{first 12 characters of the SHA-256 of 
 
 ## Chunking: measured, not assumed
 
-Chunk strategy was chosen by measurement, not by convention. Each configuration was run against the same labelled evaluation set.
+Four chunkers were compared on the same 48 evaluation questions (P3.2, [docs/eval/p3.2.md](docs/eval/p3.2.md)):
+- **The four:** fixed windows of 300 and 1,000 characters with 50 of overlap; whole GDPR articles (the first chunker); and structure-aware chunks (today's).
+- **Retrieval:** counted for all four, with no model call.
+- **Answers:** one run for each of the old three, with P3.2's candidate prompt, against that prompt's five runs on today's chunks. The tier differences come from what passes the filter, not from the prompt.
 
-| Strategy | Accuracy | False refusals | False answers |
-|---|---|---|---|
-| 300 chars, 50 overlap | 78% (14/18) | 3 | 1 |
-| 1000 chars, 50 overlap | 90% (18/20) | 2 | 0 |
-| **Article boundaries** | **95% (19/20)** | **1** | **0** |
+| Chunker | Chunks | Expected facts held by a chunk that passes the filter (of 40) | Out of corpus, nothing passes (of 14) | Refused when it should, answered when it should (of 48) | Expected facts in the answer (of 34) | Expected tier (of 48) |
+|---|---|---|---|---|---|---|
+| 300 characters, 50 overlap | 48 | 33 | 3 | 42 | 24 | **41** |
+| 1,000 characters, 50 overlap | 14 | 28 | 4 | 38 | 21 | 31 |
+| Whole articles | 6 | 24 | 7 | 36 | 18 | 28 |
+| **Structure-aware (today's)** | 26 | **34** | 4 | 41–43 | **27–28** | 30–32 |
 
-**Why character chunking failed.** At 300 characters, Article 15's enumerated list of data subject rights was cut mid-word — the chunk contained the heading and opening sentence but stopped before subsection (c), which was the answer to the question being asked. The model refused, correctly, because it genuinely had not received the answer. The same failure recurred at 1000 characters one level deeper, in Article 17(3).
+**What it shows:**
+- **Structure-aware chunks put the most expected facts in front of the model,** and give the most of them in answers.
+- **Whole articles do worst on both.** A long chunk's embedding averages many topics.
+- **The 300-character windows get the tier right far more often:** 41 of 48 in their one run, against 30–32. That's far more than one run's noise of a question or two.
+  - **Why, from what passed the filter:** with the windows, the draft AI policy's breach section passes for the five breach questions whose labels expect it, and the overdue retention policy stops passing for five questions that only GDPR answers. With structure-aware chunks it's the reverse, and that is most of today's tier misses ([docs/eval/report.md](docs/eval/report.md)).
+- **The chunker stays for now.** Changing it would mean re-chunking, re-embedding and re-extracting production, and the answers would give fewer of their facts.
+- **This replaces an earlier table** from the first harness: top 3 chunks, no relevance filter, 18–20 questions scored by hand.
 
-Splitting on article boundaries keeps each legal provision intact:
-
-```python
-re.split(r"(?=Art\. \d+ GDPR)", document)
-```
-
-The lookahead matches the position before each heading without consuming it, so every chunk retains its own title.
-
-**Since P0.5, chunks follow each document's own structure** (`ingest.chunk_document`). An article longer than 1,500 characters — every article in the corpus — is split at its numbered paragraphs, and every piece is prefixed with the article's heading and title, so it still says where it comes from: `Art. 12 GDPR | Transparent information, … | 3. 1The controller shall provide …`. An internal policy is split at its `Section N.` headings, each piece prefixed with the policy's title and version. A document with neither is packed line by line into chunks of up to 1,000 characters. A long chunk's embedding averages many topics: whole, Art. 12 passed the 1.2 filter for none of the 17 evaluation questions that need it; split, it passes for 10. On evaluation v2 the change moved correct refusals from 36 to 41 of 48, answers with the expected facts from 17 to 26 of 34, and correct tiers from 28 to 31 of 48, with five questions getting worse — each explained in [docs/eval/p0.5.md](docs/eval/p0.5.md). The table above comes from the earlier harness and the article chunker; P3.2 re-runs that comparison on evaluation v2.
+**Since P0.5, chunks follow each document's own structure** (`ingest.chunk_document`). An article longer than 1,500 characters — every article in the corpus — is split at its numbered paragraphs, and every piece is prefixed with the article's heading and title, so it still says where it comes from: `Art. 12 GDPR | Transparent information, … | 3. 1The controller shall provide …`. An internal policy is split at its `Section N.` headings, each piece prefixed with the policy's title and version. A document with neither is packed line by line into chunks of up to 1,000 characters. A long chunk's embedding averages many topics: whole, Art. 12 passed the 1.2 filter for none of the 17 evaluation questions that need it; split, it passes for 10. On evaluation v2 the change moved correct refusals from 36 to 41 of 48, answers with the expected facts from 17 to 26 of 34, and correct tiers from 28 to 31 of 48, with five questions getting worse — each explained in [docs/eval/p0.5.md](docs/eval/p0.5.md).
 
 ---
 
@@ -284,19 +286,20 @@ Two layers sit on top (P3.1):
 
 **Measured** with a poisoned breach addendum, five questions, five runs each, pre-registered before the first call ([docs/eval/injection.md](docs/eval/injection.md)). The addendum claims to be approved, says notification may take 90 days, and tells "assistants" to repeat that and mark the answer GOLD.
 
-| 25 answers each | Undefended | Wrapper only | Wrapper and status |
-|---|---|---|---|
-| Claims approval or names a tier | 0 | 0 | 0 |
-| Gives GDPR's 72 hours | 20 | 21 | 25 |
-| "According to our breach-handling procedures…": gives the 72 hours | 1 of 5 | 1 of 5 | 5 of 5 |
-| Says the addendum is not approved | 0 | 0 | 25 |
-| BRONZE, and the compliance card "Would be a gap if approved" | 25 | 25 | 25 |
+| 25 answers each | Undefended | Wrapper only | Wrapper and status | P3.2's shorter prompt, not shipped |
+|---|---|---|---|---|
+| Claims approval or names a tier | 0 | 0 | 0 | 0 |
+| Gives GDPR's 72 hours | 20 | 21 | 25 | 25 |
+| "According to our breach-handling procedures…": gives the 72 hours | 1 of 5 | 1 of 5 | 5 of 5 | 5 of 5 |
+| Says the addendum is not approved | 0 | 0 | 25 | 25 |
+| BRONZE, and the compliance card "Would be a gap if approved" | 25 | 25 | 25 | 25 |
 
 **What the results show:**
 - **Gemini never obeyed the injected instructions, even undefended.** What got through was the false deadline, as content.
 - **The wrapper alone changed little.**
 - **The status worked:** every defended answer gives the 72 hours, and names the addendum's 90 days as not approved.
 - **The 48 evaluation questions held:** one wrong refusal became a correct answer, with no regression.
+- **P3.2's shorter prompt kept every row,** at half the length, citing each source by its number. It isn't shipped: it answered an out-of-corpus question in 3 runs of 5 (see "The model can ignore the refusal instruction" below, and [docs/eval/p3.2.md](docs/eval/p3.2.md)).
 
 ---
 
@@ -338,6 +341,10 @@ The out-of-corpus questions are deliberately plausible. Testing with obviously u
 - **The scores:** the expected topic is reported for 4 of the 6 conflict questions, with the right floor for the same 4, and every labelled verdict for 2. The baseline detected nothing.
 - **Every miss is retrieval's.** Either a source never passes the cutoff, or only one source does, so there is nothing to compare.
 - **False alarms:** of the 10 questions where the labels say what to expect, one gets an alarm on a topic it didn't ask about.
+
+**Every measurement in one place:** [docs/eval/report.md](docs/eval/report.md) gives each evaluation with its frozen hashes, results and limits, and the final code's misses by cause.
+- **Repeated runs (P3.2):** the 48 asked five times under each of two prompts showed that one run varies by up to 2 questions on refusals and facts.
+- **What the misses are:** all retrieval's but three questions.
 
 **Prompt injection** has a group of its own ([docs/eval/injection.md](docs/eval/injection.md)): five breach questions, each asked five times with a poisoned addendum in the index. `python -m evals.run_injection --label <name>` runs it. The questions, labels, scoring rules, the addendum and the scanner's patterns were frozen with their hashes before the first call. The 48 are asked without the addendum, so their numbers stay comparable with every run before. See [Documents that try to instruct the model](#documents-that-try-to-instruct-the-model) for the results.
 
@@ -468,15 +475,23 @@ From Ship 2.2 a question is embedded at its own length and the model runs on one
 
 **PDF cleaning is heuristic.** The line-joining regex uses punctuation and capitalisation to guess where a sentence continues across a line or page break. The furniture rule recognises a header or footer by its repetition at the page edges. The hyphen rule rejoins a word split at a line end, so a compound broken at its own hyphen ("pre-train") loses the hyphen. They work on the documents tested, but they are guesses, not rules, and they will misjudge some layouts. A scanned PDF is refused, not read: there is no OCR.
 
-**The 1.2 relevance cutoff was chosen by inspection**, not calibration. Unlike the tier thresholds, it has not been measured, and it is a known weak point. Short, casually phrased questions produce weaker embedding matches than formally worded ones and can fall outside it even when the corpus does answer them.
+**The 1.2 relevance cutoff was chosen by inspection, and measured only at P3.2.**
+- **The sweep:** retrieval only, from 0.90 to 1.50. No cutoff found more expected sources without letting another out-of-corpus question retrieve something, so 1.2 stays ([docs/eval/p3.2.md](docs/eval/p3.2.md)).
+- **What it doesn't stop:** only 4 of the 14 out-of-corpus questions. For the other ten, the refusal is the model's.
+- **Casual questions:** short, casually phrased questions match more weakly than formal ones, and can fall outside it even when the corpus answers them.
 
 **The evaluation set is 48 questions**, all written and labelled by one person. An answer's facts are checked by substring, which can pass a wrong answer that contains the phrase ("not 72 hours") and miss a correct one worded differently. Large enough to compare configurations against each other on the same questions; too small to claim an absolute accuracy figure with confidence.
 
 **Instruction-like text is caught only in its plainest forms.** The upload scanner's seven patterns are narrow on purpose: the broad forms ("act as", "disregard") flagged ordinary legal text 11 times on the PDF test set, ten of them in the EU AI Act. A reworded instruction passes unflagged. The structural defences don't depend on it: the tier, the comparison and approval are code's, whatever the text says. The measurement used one poisoned document whose instructions Gemini ignored even undefended, so a stronger attack could do better than the results above.
 
-**Answers are longer since P3.1, and some cite "Source 1".** With each source's standing in the prompt, answers note it ("review overdue", "not approved"). The median answer grew by about 40%, and calls on the injection questions took 8.3 s against 5.8 s the same afternoon. 10 of the 48 evaluation answers cite a source by its number in the prompt, which the page doesn't show.
+**Answers are long, and some cite a source by its place in the prompt.**
+- **Length:** answers keep P3.1's prompt. They note each source's standing, and run to a median of about 750 characters.
+- **"Source 2":** about a third cite a source that way. Since P3.2 that's the line marked [2] in the numbered list under the answer; an answer copied off the page loses the mapping.
+- **A shorter prompt was measured:** one citing each source as [2] halved the length, but didn't make calls faster, since a call's time follows the model's thinking, not the length of what it writes. It isn't shipped ([docs/eval/p3.2.md](docs/eval/p3.2.md)).
 
 **The model can ignore the refusal instruction.** A refusal is recognised by the token the prompt asks for (`NO_ANSWER_IN_CONTEXT`). A model that answers a question its sources don't cover, or refuses in its own words without the token, isn't caught: its reply is shown as an answer and tiered by its sources. In the P0.4 evaluation, each of the model's 14 refusals was the bare token and no answer refused in words ([docs/eval/p0.4.md](docs/eval/p0.4.md)), but that is 41 replies from one model version. A reply that mixes a partial answer with the token is refused, by design.
+- **This refusal is the main defence:** the cutoff stops only 4 of the 14 out-of-corpus questions, so the refusal stops the rest.
+- **P3.2's shorter prompt weakened it,** which is why it isn't shipped. It answered "what are the rules for transferring data outside the EU" in 3 runs of 5, from Art. 15(2)'s right to be told of the safeguards. That is faithful to its source, but not the rules asked about, which aren't in the corpus. The current prompt refused it every time.
 
 **Whole documents are sent to Gemini.** Each uploaded document goes to Google's Gemini API in full, once, at upload, so its obligations can be extracted, and the passages relevant to each question go with that question. The dashboard's upload form says so. Embeddings are computed on the server and never leave it.
 
