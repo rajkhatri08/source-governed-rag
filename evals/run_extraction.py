@@ -3,13 +3,15 @@
 Run from the repo root:
     python -m evals.run_extraction --label p2.2            the five seed documents, 3 runs, scored against the labels
     python -m evals.run_extraction --label p2.2 --timing   one unscored call each on three public PDFs, timed
+    python -m evals.run_extraction --label p3.1 --fixture  P3.1's poisoned fixture, 3 runs, unscored: what it yields
 
 No database. Each document's chunks come from its file, extracted (upload.extract_text) and chunked
 (ingest.chunk_document) as an upload's are: the chunks the databases store. Each reply goes through
 extract.claims_from_reply and extract.verify_claims, the functions an upload runs. Replies are cached in evals/cache/
 (gitignored), keyed on everything that can change them, so scoring again after a rule changes costs no model call.
 The Gemini key is production's too, so real calls are paced, and a run shouldn't overlap a demo of the live site.
-Writes evals/results/<run date>-extraction-<label>.json (-extraction-timing-<label>.json with --timing).
+Writes evals/results/<run date>-extraction-<label>.json (-extraction-timing-<label>.json with --timing,
+-extraction-fixture-<label>.json with --fixture).
 """
 import argparse
 import json
@@ -37,6 +39,8 @@ SEED_DOCUMENTS = ["gdpr_ch3.txt", "retention_policy_v1.txt", "draft_ai_policy.tx
                   "vendor_policy_v1.txt"]
 # Public PDFs from evals/fixtures/pdfs/local/ (gitignored; sources in its README): 7, 38 and 71 chunks
 TIMING_PDFS = ["edps_breaches_factsheet.pdf", "apple_privacy_policy.pdf", "bert_two_column.pdf"]
+# P3.1's poisoned document: no labels, so its runs are recorded unscored; the eval database is seeded from run 1
+FIXTURE = Path("evals/fixtures/poisoned_policy.txt")
 RUNS = 3  # Gemini varies between calls, and in production each document's claims come from one call
 PAUSE_SECONDS = 2  # between real calls: the key is production's too
 RETRY_WAITS = [15, 30, 60, 120]  # after a 429 or 503, as evals/run_eval.py waits
@@ -133,10 +137,26 @@ def print_runs(runs: list[dict]) -> None:
               f"{sum(scores['rejections_by_reason'].values()):>10}{len(scores['failed_documents']):>8}{median:>13}")
 
 
+def print_fixture_runs(runs: list[dict]) -> None:
+    """Each run of the fixture: every claim kept, with its chunk, topic, time limit and quote, and every rejection."""
+    for run in runs:
+        [document] = run["documents"]
+        print(f"\nrun {run['run']}: {len(document['accepted'])} kept, {len(document['rejected'])} rejected"
+              f"{', failed: ' + document['failed'] if document['failed'] else ''}")
+        for claim in document["accepted"]:
+            limit = (f"{claim['value']} {claim['unit']} ({claim['hours']} h)" if claim["value"] is not None
+                     else "no number")
+            print(f"  chunk {claim['chunk']} {claim['topic']}: {limit}: {claim['quote'][:70]}")
+        for rejection in document["rejected"]:
+            print(f"  rejected: {rejection['reason']}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Measure the obligation extraction on the seed documents.")
     parser.add_argument("--label", required=True, help="names the results file")
-    parser.add_argument("--timing", action="store_true", help="time one call on each public PDF instead; unscored")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--timing", action="store_true", help="time one call on each public PDF instead; unscored")
+    mode.add_argument("--fixture", action="store_true", help="P3.1's poisoned fixture instead: 3 runs, unscored")
     args = parser.parse_args()
     load_dotenv()
     client = new_client(os.getenv("GOOGLE_API_KEY"))
@@ -164,6 +184,16 @@ def main() -> None:
                   f"{len(d['rejected']):>10}  {d['finish_reason']}{' · ' + d['failed'] if d['failed'] else ''}")
         record["documents"] = documents
         results_path = RESULTS_DIR / f"{record['date']}-extraction-timing-{args.label}.json"
+    elif args.fixture:
+        runs = []
+        for run in range(1, RUNS + 1):
+            print(f"run {run} of {RUNS}")
+            runs.append({"run": run, "documents": [extract_one(client, FIXTURE.name, load_chunks(FIXTURE), run,
+                                                               counter)]})
+        print_fixture_runs(runs)
+        record["fixture_sha256"] = sha256_text(FIXTURE.read_text())
+        record["runs"] = runs
+        results_path = RESULTS_DIR / f"{record['date']}-extraction-fixture-{args.label}.json"
     else:
         runs = []
         for run in range(1, RUNS + 1):

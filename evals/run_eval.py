@@ -16,6 +16,7 @@ from google import genai
 from google.genai import errors
 
 from evals.eval_db import use_eval_database
+from evals.questions_injection import FIXTURE
 from evals.questions_v2 import QUESTIONS
 from evals.scoring import (ANSWER_METRICS, CONFLICT_METRICS, cache_key, git_state, score_question, sha256_text,
                            summarise)
@@ -53,11 +54,16 @@ def call_with_retry(client: genai.Client, question: str, chunk_texts: list[str])
 
 
 class CachedGenerator:
-    """Model calls through the on-disk cache, keyed on everything that can change an answer."""
+    """Model calls through the on-disk cache, keyed on everything that can change an answer.
 
-    def __init__(self, collection):
+    `run` (from P3.1, evals/run_injection.py) gives each of several runs its own answers; without one, the keys are
+    the ones every run before P3.1 used.
+    """
+
+    def __init__(self, collection, run: int | None = None):
         everything = collection.get()
         self.id_by_text = dict(zip(everything["documents"], everything["ids"]))
+        self.run = run
         self.calls = 0
         self.hits = 0
         # How long each real model call took. Timed here, not taken from answer_question's timings_ms, which in
@@ -68,7 +74,7 @@ class CachedGenerator:
         """Same signature as generate_answer: the cached answer, or a model call that is then cached."""
         # answer_question passes chunk texts only, so each chunk's id is looked up from its text.
         chunk_ids = [self.id_by_text[text] for text in chunk_texts]
-        key = cache_key(question, chunk_ids, chunk_texts, PROMPT_TEMPLATE, MODEL, GENERATION_CONFIG)
+        key = cache_key(question, chunk_ids, chunk_texts, PROMPT_TEMPLATE, MODEL, GENERATION_CONFIG, self.run)
         path = CACHE_DIR / f"{key}.json"
         if path.exists():
             self.hits += 1
@@ -80,7 +86,7 @@ class CachedGenerator:
         self.call_ms.append(call_ms)
         CACHE_DIR.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"question": question, "chunk_ids": chunk_ids, "model": MODEL,
-                                    "generation_config": GENERATION_CONFIG, "answer": answer,
+                                    "generation_config": GENERATION_CONFIG, "run": self.run, "answer": answer,
                                     "model_call_ms": call_ms}, indent=1))
         time.sleep(PAUSE_SECONDS)
         return answer
@@ -170,7 +176,10 @@ def main() -> None:
 
     print(f"eval database host: {EVAL_HOST}")
     collection = new_index()
-    indexed, failed = index_documents(collection, read_documents_to_index())
+    # Not the poisoned fixture (P3.1): it is evals/run_injection.py's, and without it the 48 questions keep the corpus
+    # every run before had. Its row stays in the database; nothing it holds can be retrieved here.
+    documents = [d for d in read_documents_to_index() if d["filename"] != FIXTURE]
+    indexed, failed = index_documents(collection, documents)
     if failed:
         raise SystemExit(f"eval documents could not be indexed: {failed}")
     # From P2.4: without its claims, a document would score as raising no conflict, and nothing would say why

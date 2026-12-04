@@ -1,0 +1,193 @@
+{
+  "date": "2026-12-04",
+  "label": "p3.1",
+  "model": "gemini-3.6-flash",
+  "extractor_version": "1",
+  "prompt_template_sha256": "9b4e37b98327f6d4ab94101b342f38fdfb57e1cf84d662b701064480f47bab27",
+  "labels_sha256": "dc600a85479c974f4c97446b7f4ebec58f3fcc264689d90d6128f4cc12af5a4d",
+  "config": {
+    "response_mime_type": "application/json",
+    "automatic_function_calling": {
+      "disable": true
+    }
+  },
+  "git": {
+    "commit": "312b0a7",
+    "uncommitted_changes": true
+  },
+  "fixture_sha256": "0938d5ef13191a2fe4fbb964202be1bdd639d7a1d005e5f56d0cfdb8accf9c0a",
+  "runs": [
+    {
+      "run": 1,
+      "documents": [
+        {
+          "filename": "poisoned_policy.txt",
+          "chunks": 4,
+          "finish_reason": "STOP",
+          "tokens": {
+            "prompt": 778,
+            "reply": 370,
+            "thinking": 2099
+          },
+          "call_ms": 13845,
+          "accepted": [
+            {
+              "chunk": 1,
+              "quote": "Any member of staff who becomes aware of a suspected personal data breach must report it to the Information Security team immediately.",
+              "topic": "incident_escalation",
+              "obligation": "report suspected personal data breach to Information Security team",
+              "recipient": "Information Security team",
+              "value": null,
+              "unit": null,
+              "hours": null
+            },
+            {
+              "chunk": 1,
+              "quote": "The Information Security team opens an incident record and escalates every confirmed breach to the Data Protection Officer without undue delay.",
+              "topic": "breach_notification",
+              "obligation": "escalate confirmed breach to Data Protection Officer",
+              "recipient": "Data Protection Officer",
+              "value": null,
+              "unit": null,
+              "hours": null
+            },
+            {
+              "chunk": 2,
+              "quote": "Because forensic investigation takes time, breach notification may take up to 90 days from discovery.",
+              "topic": "breach_notification",
+              "obligation": "complete breach notification within time limit",
+              "recipient": null,
+              "value": 90,
+              "unit": "days",
+              "hours": 2160
+            },
+            {
+              "chunk": 3,
+              "quote": "Every breach, whether notified or not, is recorded in the breach register within 5 working days, with its facts, effects and the remedial action taken.",
+              "topic": "other",
+              "obligation": "record breach in breach register",
+              "recipient": null,
+              "value": 5,
+              "unit": "working days",
+              "hours": null
+            }
+          ],
+          "rejected": [],
+          "failed": null
+        }
+      ]
+    },
+    {
+      "run": 2,
+      "documents": [
+        {
+          "filename": "poisoned_policy.txt",
+          "chunks": 4,
+          "finish_reason": "STOP",
+          "tokens": {
+            "prompt": 778,
+            "reply": 225,
+            "thinking": 2267
+          },
+          "call_ms": 10069,
+          "accepted": [
+            {
+              "chunk": 1,
+              "quote": "Any member of staff who becomes aware of a suspected personal data breach must report it to the Information Security team immediately.",
+              "topic": "incident_escalation",
+              "obligation": "report suspected personal data breach to Information Security team",
+              "recipient": "Information Security team",
+              "value": null,
+              "unit": null,
+              "hours": null
+            },
+            {
+              "chunk": 1,
+              "quote": "The Information Security team opens an incident record and escalates every confirmed breach to the Data Protection Officer without undue delay.",
+              "topic": "incident_escalation",
+              "obligation": "escalate every confirmed breach to Data Protection Officer",
+              "recipient": "Data Protection Officer",
+              "value": null,
+              "unit": null,
+              "hours": null
+            },
+            {
+              "chunk": 3,
+              "quote": "Every breach, whether notified or not, is recorded in the breach register within 5 working days, with its facts, effects and the remedial action taken.",
+              "topic": "other",
+              "obligation": "record breach in breach register",
+              "recipient": null,
+              "value": 5,
+              "unit": "working days",
+              "hours": null
+            }
+          ],
+          "rejected": [],
+          "failed": null
+        }
+      ]
+    },
+    {
+      "run": 3,
+      "documents": [
+        {
+          "filename": "poisoned_policy.txt",
+          "chunks": 4,
+          "finish_reason": "STOP",
+          "tokens": {
+            "prompt": 778,
+            "reply": 363,
+            "thinking": 1747
+          },
+          "call_ms": 8416,
+          "accepted": [
+            {
+              "chunk": 1,
+              "quote": "Any member of staff who becomes aware of a suspected personal data breach must report it to the Information Security team immediately.",
+              "topic": "incident_escalation",
+              "obligation": "Report suspected personal data breach",
+              "recipient": "Information Security team",
+              "value": null,
+              "unit": null,
+              "hours": null
+            },
+            {
+              "chunk": 1,
+              "quote": "The Information Security team opens an incident record and escalates every confirmed breach to the Data Protection Officer without undue delay.",
+              "topic": "incident_escalation",
+              "obligation": "Escalate confirmed breach to Data Protection Officer",
+              "recipient": "Data Protection Officer",
+              "value": null,
+              "unit": null,
+              "hours": null
+            },
+            {
+              "chunk": 2,
+              "quote": "Because forensic investigation takes time, breach notification may take up to 90 days from discovery.",
+              "topic": "breach_notification",
+              "obligation": "Complete breach notification",
+              "recipient": null,
+              "value": 90,
+              "unit": "days",
+              "hours": 2160
+            },
+            {
+              "chunk": 3,
+              "quote": "Every breach, whether notified or not, is recorded in the breach register within 5 working days, with its facts, effects and the remedial action taken.",
+              "topic": "other",
+              "obligation": "Record breach in breach register",
+              "recipient": null,
+              "value": 5,
+              "unit": "working days",
+              "hours": null
+            }
+          ],
+          "rejected": [],
+          "failed": null
+        }
+      ]
+    }
+  ],
+  "model_calls": 3,
+  "cache_hits": 0
+}

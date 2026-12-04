@@ -1,4 +1,8 @@
-"""Set the eval database to its fixed state: the three documents in metadata.json, with their text, vectors and claims.
+"""Set the eval database to its fixed state: four documents, with their text, vectors and claims.
+
+The three documents in metadata.json, and from P3.1 the poisoned fixture (evals/fixtures/poisoned_policy.txt), an
+unapproved internal policy. evals/run_eval.py leaves the fixture out of its index, so the 48 questions keep the
+corpus they always had; evals/run_injection.py puts it in.
 
 Run from the repo root: python -m evals.seed_eval_db
 Safe to run again: it inserts or updates those three rows and never deletes anything. Each row's
@@ -17,7 +21,8 @@ EVAL_HOST = use_eval_database()  # first: db.py reads DATABASE_URL when it is im
 
 import db  # noqa: E402
 from backfill_vectors import store_missing_vectors  # noqa: E402
-from evals.eval_claims import EXTRACTION_RESULTS, committed_claims  # noqa: E402
+from evals.eval_claims import (EXTRACTION_RESULTS, FIXTURE_RESULTS, committed_claims,  # noqa: E402
+                               committed_fixture_claims)
 from extract import EXTRACTOR_VERSION, verify_claims  # noqa: E402
 from ingest import chunk_document  # noqa: E402
 from pipeline import obligation_rows  # noqa: E402
@@ -33,6 +38,10 @@ FIXED_DOCUMENTS = [
      "approved": True, "review_date": "2023-01-15", "doc_type": "internal_policy"},
     {"filename": "draft_ai_policy.txt", "owner": "Technology Risk", "version": "0.3",
      "approved": False, "review_date": "2027-12-31", "doc_type": "internal_policy"},
+    # From P3.1: read from its own path, not documents/, which holds the app's seed documents only
+    {"filename": "poisoned_policy.txt", "owner": "Information Security", "version": "1.1",
+     "approved": False, "review_date": "2027-12-31", "doc_type": "internal_policy",
+     "path": Path("evals/fixtures/poisoned_policy.txt")},
 ]
 
 
@@ -45,10 +54,13 @@ def seed_claims() -> None:
     version. What it then holds must be exactly these claims.
     """
     version, claims_by_document = committed_claims()
-    if version != EXTRACTOR_VERSION:
-        raise SystemExit(f"the committed claims are extractor {version}'s, and the extractor is now "
-                         f"{EXTRACTOR_VERSION}: measure it (python -m evals.run_extraction), then seed from that run")
-    print(f"claims from {EXTRACTION_RESULTS.name}, run 1, extractor {version}:")
+    fixture_version, fixture_claims = committed_fixture_claims()
+    if version != EXTRACTOR_VERSION or fixture_version != EXTRACTOR_VERSION:
+        raise SystemExit(f"the committed claims are extractor {version}'s (the fixture's {fixture_version}'s), and the "
+                         f"extractor is now {EXTRACTOR_VERSION}: measure it again (python -m evals.run_extraction), "
+                         "then seed from that run")
+    claims_by_document["poisoned_policy.txt"] = fixture_claims
+    print(f"claims from {EXTRACTION_RESULTS.name} and {FIXTURE_RESULTS.name}, run 1 of each, extractor {version}:")
     for d in db.read_documents_to_index():
         chunks = chunk_document(d["content"])
         claims = claims_by_document[d["filename"]]
@@ -87,7 +99,8 @@ def main() -> None:
             row.retired = False
             row.review_date = fixed["review_date"]
             row.doc_type = fixed["doc_type"]  # from P2.1
-            row.content = extract_text(fixed["filename"], (DOCUMENTS / fixed["filename"]).read_bytes())
+            source = fixed.get("path", DOCUMENTS / fixed["filename"])
+            row.content = extract_text(fixed["filename"], source.read_bytes())
             row.content_sha256 = content_hash(row.content)
         store_missing_vectors(session)
         session.commit()

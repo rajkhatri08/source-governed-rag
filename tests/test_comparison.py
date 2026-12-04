@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from evals.eval_claims import committed_claims
+from evals.eval_claims import committed_claims, committed_fixture_claims
 from evals.questions_v2 import ACCESS_CONFLICT, AUTOMATED_CONFLICT, BREACH_CONFLICT
 from evals.scoring import FLOOR_HOURS
 from extract import hours_for, verify_claims
@@ -62,6 +62,15 @@ def test_the_committed_claims_still_pass_every_check_unchanged_against_the_seed_
     for filename, claims in claims_by_document.items():
         chunks = chunk_document(extract_text(filename, (DOCUMENTS / filename).read_bytes()))
         assert verify_claims(claims, chunks) == (claims, []), filename
+
+
+def test_the_poisoned_fixtures_committed_claims_still_pass_every_check_unchanged_against_its_text():
+    """The eval database gives the fixture these (P3.1): its 90 days, and its numberless and working-day claims."""
+    _, claims = committed_fixture_claims()
+    fixture = DOCUMENTS.parent / "evals/fixtures/poisoned_policy.txt"
+    assert verify_claims(claims, chunk_document(extract_text(fixture.name, fixture.read_bytes()))) == (claims, [])
+    assert [(claim["topic"], claim["hours"]) for claim in claims if claim["value"] is not None] == [
+        ("breach_notification", 2160), ("other", None)]
 
 
 def from_chunks(*wanted: tuple[str, int]) -> list[dict]:
