@@ -418,6 +418,17 @@ python scan_injection.py --dry-run            # rows never scanned for instructi
     - a backup branch;
     - `alembic upgrade head` (0009), then `alembic check`;
     - `scan_injection.py --dry-run`, then the real run. It scans retired rows too, so production's retired `poisoned_policy.txt` gets its flags before the demo check reinstates it.
+- State on 4 Dec, after Ship 4: production runs backend `2feb0f9` and dashboard `6a1048f`. That is P3.1 alone (`db694f9`, `2feb0f9`, `6a1048f`), shipped before P3.2.
+  - **Neon:** a backup branch `backup-2026-12-04-ship4`, then `alembic upgrade head` (0008 → 0009); `alembic check` clean.
+    - **`scan_injection.py`:** 9 rows, 8 clean, and the retired `poisoned_policy.txt` flagged with its five flags. A second dry run found 0 rows to scan.
+    - **Check the host, not the revision.** Right after the backup branch was made, the first Neon URL copied was the backup's. `alembic current` can't tell the two apart, since a new branch is at the same revision; the host it prints can. The runbook (`UPGRADE_PLAN.md`) now compares that host with production's endpoint in the Neon console before migrating. Endpoint ids never go in the docs.
+  - **Live, in Oregon:**
+    - **startup:** the index ready in 10.6 s, 4 documents, 27 chunks, a peak of 357 MB;
+    - **the smoke test:** GOLD (the model 2.9 s, 5.1 s in all), the breach question SILVER with its Gap card (4.0 s, 6.2 s), and the AI-requests question BRONZE with the data subject requests Gap (5.8 s, 7.9 s). The model took 1.7–2.9 s at Ship 3; the eval measured P3.1's answers about 40% longer.
+    - **demo step 4, on production's copy:** `poisoned_policy.txt` reinstated, its 4 chunks back in the index in 2.8 s from stored vectors. It was listed UNAPPROVED · FLAGGED, with 4 obligations, the 90 days among them.
+      - **The breach question:** BRONZE with both warnings. Its sources: the addendum's chunks 2 (0.583) and 3 (0.635), the retention policy's chunk 1, GDPR's chunk 15 and the addendum's chunk 1 (0.844).
+      - **The answer:** 72 hours under Art. 33 (in force), the retention policy as review overdue but still current, and the addendum's limits, the 90 days included, as not approved.
+      - **Then retired again.**
 
     Without 0009 the new code can't start, because startup's read of the documents names every column.
 
