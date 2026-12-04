@@ -64,6 +64,9 @@ class Document(Base):
     # found nothing, so a document without obligations isn't extracted again. "failed": extract_all.py tries again.
     extraction_status = Column(String(10))
     extractor_version = Column(String(50))
+    # From P3.1 (0009): the upload scanner's flags (injection.py), a JSON list of names; "[]" when it found nothing.
+    # Null means never scanned: a row from before P3.1, until scan_injection.py scans it.
+    injection_flags = Column(Text)
 
 
 class DocumentChunk(Base):
@@ -210,24 +213,32 @@ def read_documents():
             "retired": r.retired,
             "review_date": r.review_date,
             "doc_type": r.doc_type,  # from P2.1
+            "injection_flags": flags_of(r.injection_flags),  # from P3.1
         })
     session.close()
     return result
+
+
+def flags_of(stored: str | None) -> list[str] | None:
+    """A document's injection flags as a list, from their JSON text; None if it was never scanned (P3.1)."""
+    return json.loads(stored) if stored is not None else None
 
 
 def read_governance(filenames: list[str]) -> dict[str, dict]:
     """These documents' approval, retirement, review date and type as Postgres holds them now, by filename: one query.
 
     answer_question calls it for every question. A filename with no row is left out; the caller decides what that
-    means (unapproved). The type (from P2.4) is what the comparison needs: only a regulation sets a floor.
+    means (unapproved). The type (from P2.4) is what the comparison needs: only a regulation sets a floor. The
+    injection flags (from P3.1) give an answer that uses a flagged document its warning.
     """
     session = Session()
     try:
         rows = (session.query(Document.filename, Document.approved, Document.retired, Document.review_date,
-                              Document.doc_type)
+                              Document.doc_type, Document.injection_flags)
                 .filter(Document.filename.in_(filenames)).all())
-        return {filename: {"approved": approved, "retired": retired, "review_date": review_date, "doc_type": doc_type}
-                for filename, approved, retired, review_date, doc_type in rows}
+        return {filename: {"approved": approved, "retired": retired, "review_date": review_date, "doc_type": doc_type,
+                           "injection_flags": flags_of(flags)}
+                for filename, approved, retired, review_date, doc_type, flags in rows}
     finally:
         session.close()
 
@@ -396,10 +407,11 @@ def document_exists(filename: str) -> bool:
 
 
 def insert_document(*, filename: str, owner: str, version: str, review_date: str, doc_type: str,
-                    content: str, content_sha256: str, chunks: list[dict]) -> int:
+                    content: str, content_sha256: str, injection_flags: list[str], chunks: list[dict]) -> int:
     """Store a new, unapproved document, its text and its chunks' vectors in one transaction; returns its id.
 
-    `chunks` are document_chunks rows without their document_id (pipeline.chunk_rows builds them).
+    `chunks` are document_chunks rows without their document_id (pipeline.chunk_rows builds them). From P3.1
+    `injection_flags` are the upload scanner's, stored with the row.
     There is no check-then-insert: Postgres's unique constraint decides, so two simultaneous
     uploads of one name can't both succeed. A duplicate raises DuplicateDocument.
     """
@@ -408,7 +420,7 @@ def insert_document(*, filename: str, owner: str, version: str, review_date: str
         now = datetime.now(timezone.utc)
         doc = Document(filename=filename, owner=owner, version=version, approved=False, retired=False,
                        review_date=review_date, doc_type=doc_type, content=content, content_sha256=content_sha256,
-                       created_at=now)
+                       injection_flags=json.dumps(injection_flags), created_at=now)
         session.add(doc)
         session.flush()  # sends the INSERT, so a duplicate fails here and the new id is known
         session.add_all([DocumentChunk(document_id=doc.id, created_at=now, **chunk) for chunk in chunks])

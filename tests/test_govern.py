@@ -128,3 +128,20 @@ def test_warnings_keep_the_order_in_which_their_sources_were_retrieved():
 def test_unknown_approval_and_an_unreadable_review_date_both_warn():
     meta = {"source": "upload.txt", "approved": None, "review_date": "soon"}
     assert source_warnings([meta], TODAY) == ["no valid review date: upload.txt", "unapproved source: upload.txt"]
+
+
+def test_a_flagged_source_is_warned_about_once_approved_or_not_and_its_tier_is_unchanged():
+    """From P3.1: the flags describe the document's text, which approval doesn't change (Raj's call, 4 Dec), and they
+    never decide the tier."""
+    flags = ["ignores_instructions", "names_tier"]
+    draft = {**DRAFT, "source": "addendum.txt", "injection_flags": flags}
+    assert source_warnings([draft, draft], TODAY) == ["unapproved source: addendum.txt",
+                                                      "instruction-like text in source: addendum.txt"]
+    approved = {**GDPR, "source": "addendum.txt", "injection_flags": flags}
+    assert source_warnings([approved], TODAY) == ["instruction-like text in source: addendum.txt"]
+    assert classify([approved], "An answer.", TODAY) == ("GOLD", "answered from an approved, current source")
+
+
+@pytest.mark.parametrize("flags", [None, []])
+def test_a_source_never_scanned_or_scanned_clean_gets_no_flag_warning(flags):
+    assert source_warnings([{**GDPR, "injection_flags": flags}], TODAY) == []

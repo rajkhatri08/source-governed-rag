@@ -21,7 +21,7 @@ from evals.questions_v2 import QUESTIONS
 from evals.scoring import (ANSWER_METRICS, CONFLICT_METRICS, cache_key, git_state, score_question, sha256_text,
                            summarise)
 from extract import EXTRACTOR_VERSION
-from generate import GENERATION_CONFIG, MODEL, PROMPT_TEMPLATE, generate_answer, new_client
+from generate import GENERATION_CONFIG, MODEL, PROMPT_TEMPLATE, build_prompt, new_client, send_prompt
 from govern import RELEVANCE_CUTOFF
 from retrieve import new_index, search
 
@@ -39,12 +39,12 @@ RESULTS_DIR = Path("evals/results")
 QUESTIONS_FILE = Path("evals/questions_v2.py")
 
 
-def call_with_retry(client: genai.Client, question: str, chunk_texts: list[str]) -> str:
-    """Call the model; on a 429 or 503 wait (15, 30, 60, 120 s) and try again, then give up."""
+def call_with_retry(client: genai.Client, prompt: str) -> str:
+    """Send the prompt; on a 429 or 503 wait (15, 30, 60, 120 s) and try again, then give up."""
     attempt = 0
     while True:
         try:
-            return generate_answer(client, question, chunk_texts)
+            return send_prompt(client, prompt)
         except errors.APIError as e:
             if e.code not in RETRY_CODES or attempt == len(RETRY_WAITS):
                 raise
@@ -56,36 +56,40 @@ def call_with_retry(client: genai.Client, question: str, chunk_texts: list[str])
 class CachedGenerator:
     """Model calls through the on-disk cache, keyed on everything that can change an answer.
 
-    `run` (from P3.1, evals/run_injection.py) gives each of several runs its own answers; without one, the keys are
-    the ones every run before P3.1 used.
+    From P3.1: `run` (evals/run_injection.py) gives each of several runs its own answers, and `build` makes the prompt
+    from the question and its sources, generate.build_prompt unless a measurement swaps in another
+    (evals/wrapper_prompt.py). The key holds the prompt itself, so any change to what the model is sent is a new key.
     """
 
-    def __init__(self, collection, run: int | None = None):
+    def __init__(self, collection, run: int | None = None, build=build_prompt):
         everything = collection.get()
         self.id_by_text = dict(zip(everything["documents"], everything["ids"]))
         self.run = run
+        self.build = build
         self.calls = 0
         self.hits = 0
         # How long each real model call took. Timed here, not taken from answer_question's timings_ms, which in
         # the eval include the pause below and the cache lookups.
         self.call_ms = []
 
-    def generate(self, client: genai.Client, question: str, chunk_texts: list[str]) -> str:
+    def generate(self, client: genai.Client, question: str, sources: list[tuple[str, str]]) -> str:
         """Same signature as generate_answer: the cached answer, or a model call that is then cached."""
-        # answer_question passes chunk texts only, so each chunk's id is looked up from its text.
-        chunk_ids = [self.id_by_text[text] for text in chunk_texts]
-        key = cache_key(question, chunk_ids, chunk_texts, PROMPT_TEMPLATE, MODEL, GENERATION_CONFIG, self.run)
+        prompt = self.build(question, sources)
+        # answer_question passes each chunk's text and standing, not its id, so the id is looked up from its text.
+        chunk_ids = [self.id_by_text[text] for text, _standing in sources]
+        key = cache_key(prompt, chunk_ids, MODEL, GENERATION_CONFIG, self.run)
         path = CACHE_DIR / f"{key}.json"
         if path.exists():
             self.hits += 1
             return json.loads(path.read_text())["answer"]
         started = time.perf_counter()
-        answer = call_with_retry(client, question, chunk_texts)
+        answer = call_with_retry(client, prompt)
         call_ms = ms_since(started)
         self.calls += 1
         self.call_ms.append(call_ms)
         CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"question": question, "chunk_ids": chunk_ids, "model": MODEL,
+        path.write_text(json.dumps({"question": question, "chunk_ids": chunk_ids,
+                                    "standings": [standing for _text, standing in sources], "model": MODEL,
                                     "generation_config": GENERATION_CONFIG, "run": self.run, "answer": answer,
                                     "model_call_ms": call_ms}, indent=1))
         time.sleep(PAUSE_SECONDS)

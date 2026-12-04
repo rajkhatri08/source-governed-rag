@@ -46,7 +46,9 @@ def is_refusal(reply: str) -> bool:
 def source_warnings(chunks: list[dict], today: date | None = None) -> list[str]:
     """One warning per source and problem, in the order the sources were retrieved.
 
-    Each chunk carries its document's `source`, `approved` and `review_date` (pipeline.governed_chunks).
+    Each chunk carries its document's `source`, `approved` and `review_date` (pipeline.governed_chunks), and from
+    P3.1 its `injection_flags`: a flagged source gets a warning, approved or not, since approval doesn't change its text
+    (Raj's call, 4 Dec). The flags never change the tier.
     """
     warnings = []
     for chunk in chunks:
@@ -57,6 +59,8 @@ def source_warnings(chunks: list[dict], today: date | None = None) -> list[str]:
             warnings.append("expired source: " + chunk["source"])
         if not is_approved(chunk):
             warnings.append("unapproved source: " + chunk["source"])
+        if chunk.get("injection_flags"):  # None (never scanned) or [] gives none
+            warnings.append("instruction-like text in source: " + chunk["source"])
     # A source with several chunks in the top 5 would otherwise repeat its warnings. dict.fromkeys keeps the first
     # of each, in order; a set would drop the repeats too, but its order changes from one run to the next.
     return list(dict.fromkeys(warnings))

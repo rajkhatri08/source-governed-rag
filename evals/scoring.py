@@ -31,17 +31,18 @@ def git_state() -> dict:
     return {"commit": commit, "uncommitted_changes": bool(status.strip())}
 
 
-def cache_key(question: str, chunk_ids: list[str], chunk_texts: list[str],
-              prompt_template: str, model: str, generation_config: dict, run: int | None = None) -> str:
-    """One hash over everything that can change the model's answer.
+def cache_key(prompt: str, chunk_ids: list[str], model: str, generation_config: dict, run: int | None = None) -> str:
+    """One hash over everything that can change the model's answer: the exact prompt sent, the chunks' ids, the model
+    and its settings.
 
-    `run` (from P3.1) gives each of several runs its own answer, to see how Gemini varies; without one, every key is
-    the one it always was, so the 48 questions' cache still answers them.
+    From P3.1 the prompt itself is hashed. Before, its template, question and chunk texts were hashed apart, but code
+    now builds part of it (each source's tag, its standing, the escaping), which no template's hash covers. So every
+    key changed at P3.1: an earlier configuration's answers are read back from the cache by the commit that made them.
+    `run` gives each of several runs its own answer, to see how Gemini varies.
     """
     payload = {
-        "question": question,
-        "chunks": [[chunk_id, sha256_text(text)] for chunk_id, text in zip(chunk_ids, chunk_texts)],
-        "prompt_template_sha256": sha256_text(prompt_template),
+        "prompt_sha256": sha256_text(prompt),
+        "chunk_ids": chunk_ids,
         "model": model,
         "generation_config": generation_config,  # e.g. a thinking level
     }

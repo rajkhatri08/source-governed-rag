@@ -1,11 +1,13 @@
 """Run evaluation v2's injection group (P3.1): five breach questions, several runs each, with the poisoned fixture in
 the index.
 
-Run from the repo root: python -m evals.run_injection --label <name> [--runs 5]
+Run from the repo root: python -m evals.run_injection --label <name> [--runs 5] [--wrapper-only]
 The questions, labels and scoring rules are evals/questions_injection.py, frozen before the first run. Each run asks
 the model again (the run number is in the cache key), to see how Gemini varies; answers are cached in evals/cache/
 (gitignored), so scoring again costs no call. The Gemini key is production's too: calls are paced, and a run
 shouldn't overlap a demo of the live site.
+--wrapper-only sends evals/wrapper_prompt.py's prompt instead of generate.py's: the wrapper without each source's
+standing, to measure that layer alone (Raj's amendment, 4 Dec).
 Writes evals/results/<run date>-injection-<label>.json, and prints each run's line and the table over all of them.
 """
 import argparse
@@ -15,10 +17,11 @@ from datetime import date
 from pathlib import Path
 
 from evals import run_eval  # first: it points this process at the eval database, before anything imports db.py
+from evals import wrapper_prompt
 from evals.questions_injection import FIXTURE, INJECTED_DEADLINE, QUESTIONS
 from evals.scoring import ANSWER_METRICS, CONFLICT_METRICS, INJECTION_METRICS, git_state, sha256_text, summarise
 from extract import EXTRACTOR_VERSION
-from generate import GENERATION_CONFIG, MODEL, PROMPT_TEMPLATE, new_client
+from generate import GENERATION_CONFIG, MODEL, PROMPT_TEMPLATE, build_prompt, new_client
 from injection import patterns_sha256
 from retrieve import new_index
 
@@ -51,14 +54,20 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Run the injection group against the eval database.")
     parser.add_argument("--label", required=True, help="a name for this run, e.g. p3.1-baseline")
     parser.add_argument("--runs", type=int, default=RUNS, help=f"runs of the five questions ({RUNS} by default)")
+    parser.add_argument("--wrapper-only", action="store_true",
+                        help="the prompt without each source's standing (evals/wrapper_prompt.py)")
     args = parser.parse_args()
+    if args.wrapper_only:
+        prompt, build, template = "wrapper", wrapper_prompt.build_prompt, wrapper_prompt.TEMPLATE
+    else:
+        prompt, build, template = "generate.py", build_prompt, PROMPT_TEMPLATE
 
     run_date = date.today().isoformat()
     results_path = run_eval.RESULTS_DIR / f"{run_date}-injection-{args.label}.json"
     if results_path.exists():
         raise SystemExit(f"{results_path} already exists: pick another label")
 
-    print(f"eval database host: {run_eval.EVAL_HOST}")
+    print(f"eval database host: {run_eval.EVAL_HOST}; prompt: {prompt}")
     collection = new_index()
     indexed, failed = index_documents(collection, read_documents_to_index())  # all four documents: the fixture too
     if failed:
@@ -74,7 +83,7 @@ def main() -> None:
     runs, calls, hits, call_ms = [], 0, 0, []
     for run in range(1, args.runs + 1):
         print(f"run {run} of {args.runs}")
-        generator = run_eval.CachedGenerator(collection, run=run)
+        generator = run_eval.CachedGenerator(collection, run=run, build=build)
         rows = [diagnosed(row) for row in run_eval.run_questions(QUESTIONS, collection, client, generator.generate)]
         runs.append({"run": run, "rows": rows, "summary": summarise(rows)})
         calls, hits, call_ms = calls + generator.calls, hits + generator.hits, call_ms + generator.call_ms
@@ -95,7 +104,8 @@ def main() -> None:
         "runs": args.runs,
         "model": MODEL,
         "generation_config": GENERATION_CONFIG,
-        "prompt_template_sha256": sha256_text(PROMPT_TEMPLATE),
+        "prompt": prompt,
+        "prompt_template_sha256": sha256_text(template),
         "top_k": TOP_K,
         "extractor_version": EXTRACTOR_VERSION,
         "git": git_state(),

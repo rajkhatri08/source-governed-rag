@@ -18,6 +18,7 @@ from dotenv import load_dotenv
 from pypdf import PasswordType, PdfReader
 
 from ingest import chunk_document, clean_pdf_text, clean_text, join_broken_words
+from injection import injection_flags
 from retrieve import content_hash
 
 load_dotenv()
@@ -81,6 +82,7 @@ class PreparedUpload:
     content: str  # the extracted, cleaned text: stored in documents.content, then chunked
     content_sha256: str
     chunks: list[str]
+    injection_flags: list[str]  # from P3.1: what the upload scanner found in `content`; [] for nothing
 
 
 def allowed_in_name(character: str) -> bool:
@@ -258,5 +260,7 @@ def prepare_upload(raw_name: str | None, data: bytes, *, owner: str, version: st
     content = extract_text(filename, data)
     chunks = chunk_document(content)
     check_chunk_count(chunks)
+    # From P3.1: a flag never rejects an upload. Uploads start unapproved anyway; the flag tells the reviewer.
     return PreparedUpload(filename=filename, owner=owner, version=version, review_date=review_date,
-                          doc_type=doc_type, content=content, content_sha256=content_hash(content), chunks=chunks)
+                          doc_type=doc_type, content=content, content_sha256=content_hash(content), chunks=chunks,
+                          injection_flags=injection_flags(content))

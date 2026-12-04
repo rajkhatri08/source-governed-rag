@@ -332,6 +332,7 @@ def process_upload(state: State, raw_name: str | None, data: bytes, *, owner: st
                                       review_date=prepared.review_date, doc_type=prepared.doc_type,
                                       content=prepared.content,
                                       content_sha256=prepared.content_sha256,
+                                      injection_flags=prepared.injection_flags,
                                       chunks=chunk_rows(prepared.filename, prepared.chunks, embeddings))
     except DuplicateDocument:
         raise already_exists(prepared.filename)
@@ -344,13 +345,15 @@ def process_upload(state: State, raw_name: str | None, data: bytes, *, owner: st
         delete_document(document_id)
         raise HTTPException(status_code=500, detail=INDEXING_FAILED)
     state.indexed_documents.add(prepared.filename)
+    if prepared.injection_flags:
+        logger.warning(f"upload {prepared.filename}: instruction-like text found: {prepared.injection_flags}")
 
     # From P2.2: the document's obligations, once it is stored and searchable. One attempt, because a visitor is
     # waiting; it never raises, and a failure is recorded on the document for extract_all.py to try again.
     extraction = extract_and_store(state.client, document_id, prepared.filename, prepared.chunks)
     return {"filename": prepared.filename, "chunks": len(prepared.chunks), "approved": False,
             "doc_type": prepared.doc_type, "extraction_status": extraction["status"],
-            "obligations": extraction["accepted"]}
+            "obligations": extraction["accepted"], "injection_flags": prepared.injection_flags}
 
 
 # Reads "Authorization: Bearer <token>", and gives /docs its Authorize button. auto_error=False, so that a missing

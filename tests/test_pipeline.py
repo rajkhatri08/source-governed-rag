@@ -1,3 +1,4 @@
+import json
 import logging
 import re
 from datetime import date
@@ -38,11 +39,12 @@ class Documents:
 
     def __init__(self):
         self.rows = {
-            "gdpr_ch3.txt": {"approved": True, "retired": False, "review_date": "2027-05-25", "doc_type": "regulation"},
+            "gdpr_ch3.txt": {"approved": True, "retired": False, "review_date": "2027-05-25", "doc_type": "regulation",
+                             "injection_flags": []},
             "retention_policy_v1.txt": {"approved": True, "retired": False, "review_date": "2023-01-15",  # past
-                                        "doc_type": "internal_policy"},
+                                        "doc_type": "internal_policy", "injection_flags": []},
             "draft_ai_policy.txt": {"approved": False, "retired": False, "review_date": "2027-12-31",
-                                    "doc_type": "internal_policy"},
+                                    "doc_type": "internal_policy", "injection_flags": []},
         }
         self.claims = {}
         self.reads = []
@@ -75,19 +77,19 @@ def logged(monkeypatch) -> list[dict]:
     return rows
 
 
-def no_model(client, question: str, chunk_texts: list[str]) -> str:
+def no_model(client, question: str, sources: list[tuple[str, str]]) -> str:
     raise AssertionError("the model must not be called")
 
 
 def answers(reply: str):
     """A stand-in for generate_answer that always replies `reply`."""
-    return lambda client, question, chunk_texts: reply
+    return lambda client, question, sources: reply
 
 
-def answers_recording(reply: str, sent: list[list[str]]):
-    """Like answers(reply), and records in `sent` the chunk texts the model was given."""
-    def generate(client, question: str, chunk_texts: list[str]) -> str:
-        sent.append(chunk_texts)
+def answers_recording(reply: str, sent: list[list[tuple[str, str]]]):
+    """Like answers(reply), and records in `sent` the sources the model was given: each chunk's text and standing."""
+    def generate(client, question: str, sources: list[tuple[str, str]]) -> str:
+        sent.append(sources)
         return reply
     return generate
 
@@ -168,7 +170,7 @@ def test_a_retired_documents_chunk_is_not_used_anywhere_and_is_logged(logged, do
                                  (TEXTS[0], IDS[0], 0.837, METAS[0])])
     result = pipeline.answer_question("How fast must a breach be reported?", collection, None, today=TODAY,
                                       generate=answers_recording("Within 72 hours.", sent))
-    assert sent == [[TEXTS[0]]]  # the model never saw the retired policy
+    assert sent == [[(TEXTS[0], "in_force")]]  # the model never saw the retired policy
     assert (result["sources"], result["distances"], result["warnings"]) == ([IDS[0]], [0.837], [])
     assert (result["tier"], result["reason"]) == ("GOLD", "answered from an approved, current source")
     assert [chunk["chunk_id"] for chunk in logged[0]["chunks"]] == [IDS[0]]
@@ -198,6 +200,16 @@ def test_a_chunk_whose_document_has_no_row_counts_as_unapproved_and_is_logged(lo
     assert f"{IDS[0]!r} is in the index, but its document has no row: counted as unapproved" in caplog.text
 
 
+def test_a_flagged_documents_chunk_gives_the_answer_a_warning_and_leaves_its_tier(logged, documents):
+    """From P3.1: the governance read brings each document's injection flags; the warning is audited too."""
+    documents.rows["gdpr_ch3.txt"]["injection_flags"] = ["ignores_instructions"]
+    collection = FakeCollection([(TEXTS[0], IDS[0], 0.785, METAS[0])])
+    result = pipeline.answer_question("How fast must a breach be reported?", collection, None, today=TODAY,
+                                      generate=answers("Within 72 hours."))
+    assert result["warnings"] == logged[0]["warnings"] == ["instruction-like text in source: gdpr_ch3.txt"]
+    assert (result["tier"], result["reason"]) == ("GOLD", "answered from an approved, current source")
+
+
 @pytest.mark.parametrize("column, tier, reason", [
     ("approved", "BRONZE", "source not approved: gdpr_ch3.txt"),
     ("review_date", "SILVER", "source has no valid review date, so it counts as past review: gdpr_ch3.txt"),
@@ -218,8 +230,44 @@ def test_a_chunk_exactly_at_the_cutoff_takes_no_part_in_the_answer(logged, docum
     result = pipeline.answer_question("How fast must a breach be reported?", collection, None, today=TODAY,
                                       generate=answers_recording("Within 72 hours.", sent))
     assert (result["tier"], result["sources"]) == ("GOLD", [IDS[0]])
-    assert sent == [[TEXTS[0]]]
+    assert sent == [[(TEXTS[0], "in_force")]]
     assert documents.reads == [["gdpr_ch3.txt"]]  # the draft's state isn't even read
+
+
+def test_each_source_goes_to_the_model_with_its_standing_as_code_decides_it(logged, documents):
+    """From P3.1: in force, review overdue or draft, from this question's governance read, so a change counts from the
+    next question. A document without a row is a draft (fail closed)."""
+    sent = []
+    collection = FakeCollection([(TEXTS[0], IDS[0], 0.7, METAS[0]),
+                                 (RETENTION_TEXTS[1], RETENTION_IDS[1], 0.8, RETENTION_METAS[1]),
+                                 (DRAFT_TEXT, DRAFT_ID, 0.9, DRAFT_META)])
+
+    def ask() -> list[tuple[str, str]]:
+        pipeline.answer_question("How fast must a breach be reported?", collection, None, today=TODAY,
+                                 generate=answers_recording("Within 72 hours.", sent))
+        return [standing for _text, standing in sent[-1]]
+
+    assert sent == [] and ask() == ["in_force", "review_overdue", "draft"]
+    assert [text for text, _standing in sent[0]] == [TEXTS[0], RETENTION_TEXTS[1], DRAFT_TEXT]
+    documents.rows["draft_ai_policy.txt"]["approved"] = True  # approved; its review date is 2027-12-31
+    assert ask() == ["in_force", "review_overdue", "in_force"]
+    del documents.rows["gdpr_ch3.txt"]
+    assert ask() == ["draft", "review_overdue", "in_force"]
+
+
+def test_the_model_is_sent_each_source_in_its_tag_with_its_status_in_words(logged, documents):
+    """Through the real generate_answer and SDK: what Gemini receives (P3.1)."""
+    prompts = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        prompts.append(json.loads(request.content)["contents"][0]["parts"][0]["text"])
+        return reply_with("Within 72 hours.")
+
+    collection = FakeCollection([(TEXTS[0], IDS[0], 0.7, METAS[0]), (DRAFT_TEXT, DRAFT_ID, 0.9, DRAFT_META)])
+    pipeline.answer_question("How fast must a breach be reported?", collection, fake_gemini(respond), today=TODAY)
+    assert (f'<source id="1" status="in force">\n{TEXTS[0]}\n</source>\n\n'
+            f'<source id="2" status="not approved">\n{DRAFT_TEXT}\n</source>') in prompts[0]
+    assert prompts[0].endswith("Question: How fast must a breach be reported?\n\nAnswer:")
 
 
 def test_if_governance_cant_be_read_the_model_is_not_asked_and_nothing_is_audited(logged, monkeypatch):
@@ -269,7 +317,7 @@ def test_the_log_line_splits_retrieval_into_embedding_and_searching_and_never_na
 
 
 def test_a_bug_while_answering_is_not_reported_as_model_unavailable(logged):
-    def broken(client, question, chunk_texts):
+    def broken(client, question, sources):
         raise TypeError("a bug in our own code")
 
     collection = FakeCollection([(TEXTS[0], IDS[0], 0.785, METAS[0])])

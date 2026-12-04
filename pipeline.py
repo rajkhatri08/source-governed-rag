@@ -17,7 +17,8 @@ from db import (log_query_db, mark_extraction_failed, read_chunk_obligations, re
 from extract import (EXTRACTOR_VERSION, ExtractionFailed, call_extractor, claims_from_reply, read_reply,
                      token_counts, verify_claims)
 from generate import generate_answer
-from govern import NO_RELEVANT_SOURCE, RELEVANCE_CUTOFF, classify, compare_obligations, is_refusal, source_warnings
+from govern import (NO_RELEVANT_SOURCE, RELEVANCE_CUTOFF, classify, compare_obligations, governance_state, is_refusal,
+                    source_warnings)
 from ingest import chunk_document, chunk_heading
 from retrieve import (EMBEDDING_MODEL, add_to_index, content_hash, embed, embed_question, make_chunk_id,
                       search_by_vector)
@@ -31,10 +32,10 @@ REFUSAL_ANSWER = "The sources found don't contain the answer to this question."
 # google-genai itself retries on. Any other APIError (a bad request, a bad key) is a fault to fix, not an outage.
 MODEL_UNAVAILABLE_CODES = (408, 429, 500, 502, 503, 504)
 
-GenerateFunction = Callable[[genai.Client, str, list[str]], str]  # generate_answer's signature
+GenerateFunction = Callable[[genai.Client, str, list[tuple[str, str]]], str]  # generate_answer's signature
 # The governance of a chunk whose document has no row in Postgres: nothing is known about it, so it counts as
 # unapproved and as having no valid review date (fail closed).
-NO_ROW = {"approved": None, "retired": None, "review_date": None}
+NO_ROW = {"approved": None, "retired": None, "review_date": None, "injection_flags": None}
 
 
 class ModelUnavailable(Exception):
@@ -234,7 +235,8 @@ def governed_chunks(chunks: list[dict], states: dict[str, dict]) -> list[dict]:
         if state["retired"] is True:
             logger.error(f"{chunk['chunk_id']!r} is in the index, but its document is retired: not used")
             continue
-        governed.append({**chunk, "approved": state["approved"], "review_date": state["review_date"]})
+        governed.append({**chunk, "approved": state["approved"], "review_date": state["review_date"],
+                         "injection_flags": state["injection_flags"]})  # from P3.1
     return governed
 
 
@@ -294,8 +296,11 @@ def answer_question(question: str, collection: Collection, client: genai.Client,
         conflicts = compare_obligations(chunk_claims(chunks, stored), states, today)
         timings["conflicts"] = ms_since(conflicts_started)
         warnings = source_warnings(chunks, today)
+        # From P3.1 each chunk goes to the model with its document's standing as code decides it ("in_force",
+        # "review_overdue" or "draft"), which the prompt gives in words: a document can't claim one of its own.
+        sources = [(chunk["text"], governance_state(chunk, today)) for chunk in chunks]
         generation_started = time.perf_counter()
-        reply = call_model(generate, client, question, [chunk["text"] for chunk in chunks])  # what the model said
+        reply = call_model(generate, client, question, sources)  # what the model said
         timings["generation"] = ms_since(generation_started)
         refused = is_refusal(reply)
         # What the user sees: a fixed sentence instead of the sentinel and whatever the model wrote around it.

@@ -13,6 +13,7 @@ obligations are the claims P2.2's measurement kept (evals/eval_claims.py), check
 its text and stored as an upload's extraction stores them: no model call.
 The tables come from the migrations, not from this script: run `alembic -x db=eval upgrade head` first.
 """
+import json
 from pathlib import Path
 
 from evals.eval_db import use_eval_database
@@ -25,6 +26,7 @@ from evals.eval_claims import (EXTRACTION_RESULTS, FIXTURE_RESULTS, committed_cl
                                committed_fixture_claims)
 from extract import EXTRACTOR_VERSION, verify_claims  # noqa: E402
 from ingest import chunk_document  # noqa: E402
+from injection import injection_flags  # noqa: E402
 from pipeline import obligation_rows  # noqa: E402
 from retrieve import content_hash  # noqa: E402
 from upload import extract_text  # noqa: E402
@@ -102,6 +104,7 @@ def main() -> None:
             source = fixed.get("path", DOCUMENTS / fixed["filename"])
             row.content = extract_text(fixed["filename"], source.read_bytes())
             row.content_sha256 = content_hash(row.content)
+            row.injection_flags = json.dumps(injection_flags(row.content))  # from P3.1, as an upload stores them
         store_missing_vectors(session)
         session.commit()
     finally:
@@ -110,6 +113,7 @@ def main() -> None:
     for d in db.read_documents_to_index():  # read back from the database, so this checks what was stored
         print(f"  {d['filename']}: approved={d['approved']} review={d['review_date']} "
               f"content={len(d['content'])} characters, sha256 {content_hash(d['content'])[:12]}")
+    print(f"  injection flags: { {d['filename']: d['injection_flags'] for d in db.read_documents()} }")
     seed_claims()
 
 

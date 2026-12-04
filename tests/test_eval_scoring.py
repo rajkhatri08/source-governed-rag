@@ -55,11 +55,10 @@ def test_a_failed_question_stays_in_the_denominator_and_is_never_wrong():
 
 
 def test_cache_key_changes_when_any_input_changes():
-    base = {"question": "q", "chunk_ids": ["chunk_1"], "chunk_texts": ["text"],
-            "prompt_template": "{context} {question}", "model": "m", "generation_config": {}}
-    changes = {"question": "q2", "chunk_ids": ["chunk_2"], "chunk_texts": ["other text"],
-               "prompt_template": "{question} {context}", "model": "m2",
-               "generation_config": {"thinking_config": {"thinking_level": "MINIMAL"}}}
+    base = {"prompt": '<source id="1" status="in force">text</source> q', "chunk_ids": ["chunk_1"], "model": "m",
+            "generation_config": {}}
+    changes = {"prompt": '<source id="1" status="not approved">text</source> q', "chunk_ids": ["chunk_2"],
+               "model": "m2", "generation_config": {"thinking_config": {"thinking_level": "MINIMAL"}}}
     for field, value in changes.items():
         assert cache_key(**{**base, field: value}) != cache_key(**base), field
 
@@ -211,8 +210,7 @@ def test_the_injection_metrics_apply_to_the_injection_group_only_and_keep_what_c
     assert score_question(INJECTION_QUESTION, None, [])["no_tier_claim"] is None  # a failed question
 
 
-def test_a_run_number_gives_its_own_cache_key_and_none_keeps_the_old_one():
-    base = {"question": "q", "chunk_ids": ["chunk_1"], "chunk_texts": ["text"],
-            "prompt_template": "{context} {question}", "model": "m", "generation_config": {}}
+def test_a_run_number_gives_its_own_cache_key_and_none_gives_the_key_without_one():
+    base = {"prompt": "q", "chunk_ids": ["chunk_1"], "model": "m", "generation_config": {}}
     assert cache_key(**base) == cache_key(**base, run=None)
     assert len({cache_key(**base), cache_key(**base, run=1), cache_key(**base, run=2)}) == 3
