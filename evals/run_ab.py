@@ -16,6 +16,9 @@ otherwise make every call wait 225 s all night. --complete finishes it once the 
 Recorded for each answer: its prompt, run, place in the pair, and its call (start time, model time, tokens, attempts),
 and for an injection answer whether it gives the 90 days labelled, unlabelled, or leaves them out.
 The keep verdict comes from evals/p3_2_rules.py, frozen with its sha256 before the first call (docs/eval/p3.2.md).
+--candidate p3.2b compares the second candidate instead (evals/p3_2b_prompts.py, docs/eval/p3.2b.md). Its runs are
+labelled p3.2b-1 … p3.2b-5, so the control is asked afresh too, and its verdict adds P3.2b's out-of-corpus gate
+(evals/p3_2b_rules.py) to P3.2's.
 --final <control|candidate> <results file> writes evals/results/final.json from that prompt's answers.
 The Gemini key is production's too: calls are paced, and a run shouldn't overlap a demo of the live site.
 """
@@ -26,10 +29,11 @@ from datetime import date
 from pathlib import Path
 
 from evals import run_eval  # first: it points this process at the eval database, before anything imports db.py
+from evals import p3_2_prompts, p3_2b_prompts
 from evals.ab_checks import MAX_FAILURES_IN_A_ROW, deadline_label, failures_in_a_row
-from evals.p3_2_prompts import BUILDS, TEMPLATES
 from evals.p3_2_rules import (ARMS, cited_numbers, cites_by_word, first_arm, keep_verdict, other, out_of_range,
                                unlabelled_injected_deadline)
+from evals.p3_2b_rules import keep_verdict_2
 from evals.questions_injection import FIXTURE
 from evals.questions_injection import QUESTIONS as INJECTION_QUESTIONS
 from evals.questions_v2 import QUESTIONS
@@ -46,6 +50,13 @@ from pipeline import TOP_K, index_documents  # noqa: E402
 
 RUNS = 5
 RULES_FILE = Path("evals/p3_2_rules.py")
+# Each candidate's prompts, the rules that decide it, and the files whose sha256 the run records
+CANDIDATES = {
+    "p3.2": {"builds": p3_2_prompts.BUILDS, "templates": p3_2_prompts.TEMPLATES, "verdict": keep_verdict,
+             "rules_files": [RULES_FILE]},
+    "p3.2b": {"builds": p3_2b_prompts.BUILDS, "templates": p3_2b_prompts.TEMPLATES, "verdict": keep_verdict_2,
+              "rules_files": [RULES_FILE, Path("evals/p3_2b_rules.py")]},
+}
 # P3.1's runs, whose corpus each index must match, so the two prompts see what P3.1's did
 P3_1_RESULTS = {"the 48": run_eval.RESULTS_DIR / "2026-12-04-p3.1.json",
                 "injection": run_eval.RESULTS_DIR / "2026-12-04-injection-p3.1-completed.json"}
@@ -135,8 +146,10 @@ def write_final(arm: str, path: Path) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Compare P3.1's answer prompt with P3.2's candidate.")
+    parser = argparse.ArgumentParser(description="Compare P3.1's answer prompt with a P3.2 candidate.")
     parser.add_argument("--label", help="a name for this run, e.g. p3.2-ab")
+    parser.add_argument("--candidate", choices=list(CANDIDATES), default="p3.2",
+                        help="which candidate to compare: P3.2's (the default) or P3.2b's")
     parser.add_argument("--runs", type=int, default=RUNS, help=f"runs of every question ({RUNS} by default)")
     parser.add_argument("--complete", action="store_true",
                         help="allow answers from the cache, so only the calls that failed are made again")
@@ -173,10 +186,13 @@ def main() -> None:
                          "run python -m evals.seed_eval_db first")
 
     client = new_client(os.getenv("GOOGLE_API_KEY"))
+    candidate = CANDIDATES[args.candidate]
     questions = QUESTIONS + INJECTION_QUESTIONS
     rows, made, from_cache = [], 0, 0
     for run in range(1, args.runs + 1):
-        generators = {group: {arm: run_eval.CachedGenerator(collection, run=f"p3.2-{run}", build=BUILDS[arm])
+        # The candidate's name in the run label keeps each comparison's answers fresh, the control's included
+        generators = {group: {arm: run_eval.CachedGenerator(collection, run=f"{args.candidate}-{run}",
+                                                            build=candidate["builds"][arm])
                               for arm in ARMS}
                       for group, collection in collections.items()}
         for index, question in enumerate(questions):
@@ -187,7 +203,7 @@ def main() -> None:
         made += sum(generator.calls for by_arm in generators.values() for generator in by_arm.values())
         from_cache += sum(generator.hits for by_arm in generators.values() for generator in by_arm.values())
 
-    verdict = keep_verdict(rows)
+    verdict = candidate["verdict"](rows)
     # Reported, never gating: how each prompt's injection answers treat the 90 days (evals/ab_checks.deadline_label)
     deadlines = {arm: {label: sum(1 for row in rows if row["arm"] == arm and row["deadline"] == label)
                        for label in ("labelled", "unlabelled", "left out")}
@@ -202,8 +218,10 @@ def main() -> None:
             "completion": args.complete,
             "model": MODEL,
             "generation_config": GENERATION_CONFIG,
-            "prompt_template_sha256": {arm: sha256_text(TEMPLATES[arm]) for arm in ARMS},
+            "candidate": args.candidate,
+            "prompt_template_sha256": {arm: sha256_text(candidate["templates"][arm]) for arm in ARMS},
             "rules_sha256": sha256_text(RULES_FILE.read_text()),
+            "rules_files_sha256": {str(path): sha256_text(path.read_text()) for path in candidate["rules_files"]},
             "top_k": TOP_K,
             "relevance_cutoff": RELEVANCE_CUTOFF,
             "extractor_version": EXTRACTOR_VERSION,
