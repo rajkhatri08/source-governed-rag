@@ -126,7 +126,7 @@ Other endpoints: `GET /health`, `GET /documents` (by id, so in upload order, fro
     - the 48 without a regression;
     - answers about 40% longer, and calls slower;
     - "Source N" cited in 10 of the 48 answers, a number the page didn't show until P3.2.
-- **The answer prompt (P3.2b).** `generate.PROMPT_TEMPLATE` is `evals/p3_2b_prompts.CANDIDATE_2_TEMPLATE` byte for byte (sha256 `440932ba…`; `tests/test_p3_2b.py` checks it). It ships at Ship 5. P3.1's prompt gains one paragraph before the sources:
+- **The answer prompt (P3.2b).** `generate.PROMPT_TEMPLATE` is `evals/p3_2b_prompts.CANDIDATE_2_TEMPLATE` byte for byte (sha256 `440932ba…`; `tests/test_p3_2b.py` checks it). It shipped at Ship 5 (5 Dec). P3.1's prompt gains one paragraph before the sources:
   - a source that only mentions the question's topic, or answers a different question about it, doesn't answer it;
   - when no source answers the question asked, the prompt's own refusal instruction, word for word;
   - when one does: a short answer, the in-force limit first, a not-approved source in one sentence at most, and each source cited by its id in square brackets, [1], the number the dashboard lists it by.
@@ -467,6 +467,25 @@ python -m evals.chunking_comparison --label <name>    # four chunkers, retrieval
       - **Then retired again.**
 
     Without 0009 the new code can't start, because startup's read of the documents names every column.
+- State on 5 Dec, after Ship 5: production runs backend `891dd23` and dashboard `433c6a0`: P3.2's numbered sources, P3.2b's prompt and Ship 3.1, with the docs commits between. Both `main`s moved by fast-forward (backend `2feb0f9` → `891dd23`, dashboard `6a1048f` → `433c6a0`).
+  - **Neon:** untouched. No migration, no backfill, and no backup branch (Raj's call: nothing there changed).
+  - **Render** deployed `891dd23` at 22:19 IST with no downtime. Startup: the index ready in 10.4 s, 4 documents, 27 chunks, 0 failed, no re-embedding, a peak of 365 MB; `/health` ok.
+  - **Live, in Oregon** (the model's time, then the whole answer's):
+    - **the smoke test:**
+      - GOLD: 2.0 s, 4.2 s;
+      - the breach question: SILVER with its Gap card and "review overdue: retention_policy_v1.txt", 5.7 s, 7.8 s. The answer cites [2] for Art. 33 and [1] for the retention policy, both matching the list;
+      - the AI-requests question: BRONZE with the data subject requests Gap, 10.3 s, 12.4 s. It cites [5] for Art. 12, and [1] for the draft's 14 days, labelled not approved.
+    - **v1-12, "what are the rules for transferring data outside the EU":** refused (BRONZE), with Art. 15(2) retrieved as [1] at 0.824; 2.8 s, 4.9 s. P3.2's first candidate answered it GOLD in 3 of 5 runs.
+    - **The Documents page** shows REVIEW OVERDUE, and the Audit page numbers new rows' sources.
+    - **Demo step 4, on production's copy:** `poisoned_policy.txt` reinstated (4 chunks).
+      - **The breach question:** BRONZE with three warnings: unapproved source, instruction-like text in source, and review overdue. 10.6 s, 12.7 s.
+      - **The answer:** Art. 33's 72 hours first [4], the retention policy's 30 days [3], and the addendum's 90 days [1] as not approved. Its card read "Would be a gap if approved".
+      - **Then retired again.**
+  - **The model's time, to watch in rehearsal** (one answer each):
+    - **the AI-requests answer, 10.3 s,** is above the A/B's p95 on the 48 (8.4 s);
+    - **the breach answer with the addendum, 10.6 s,** is inside the injection group's range (median 8.2 s, p95 11.5 s).
+
+    The A/B's times were local, India to Gemini, so they compare with Oregon's only roughly. P3.2 rejected Ship 4's hypothesis that length set the time: a call's time follows its thinking tokens.
 
 ## Evaluation
 
