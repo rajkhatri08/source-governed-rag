@@ -1,4 +1,5 @@
 import logging
+import math
 import os
 import resource
 import sys
@@ -7,6 +8,8 @@ import time
 from collections import deque
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -16,13 +19,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 from auth import reviewer_for, reviewer_tokens
 from govern import is_expired
-from db import (DuplicateDocument, database_reachable, delete_document, document_exists, insert_document,
-                read_document, read_documents, read_documents_to_index, read_governance_events, read_log_db,
-                read_obligations, reinstate_document, retire_document, set_approved, set_doc_type)
+from db import (DuplicateDocument, count_questions_since, database_reachable, delete_document, document_exists,
+                insert_document, read_document, read_documents, read_documents_to_index, read_governance_events,
+                read_log_db, read_obligations, reinstate_document, retire_document, set_approved, set_doc_type)
 from extract import EXTRACTOR_VERSION
 from generate import new_client
 from ingest import chunk_document
@@ -43,10 +46,28 @@ REINSTATE_FAILED = "reinstating the document failed, so nothing was changed; ple
 # One document indexed at a time, by an upload or a reinstate: two large PDFs parsed and embedded at once could
 # exhaust a 512 MB server.
 UPLOAD_LOCK = threading.Lock()
-# Uploads need no token, so each client address may try this many in any hour: room to try several documents of
-# one's own, not to flood the index with unapproved ones.
+# Each client address may try this many uploads in any hour. Until the final ship, uploads needed no token, and this
+# was all that stood between the index and a flood of unapproved documents; since then it is a second guard, behind
+# the reviewer token every upload needs.
 UPLOADS_PER_HOUR = 10
 HOUR = 3600  # seconds
+# From the final ship: every question spends the model's prepaid credits, and the site's link may go public, so at
+# most this many questions are answered in a day (UTC), across all visitors (QUERIES_PER_DAY overrides it).
+DEFAULT_QUERIES_PER_DAY = 200
+QUESTION_LOCK = threading.Lock()  # the day's count changes one question at a time (question_retry_after)
+
+
+def question_limit(setting: str | None) -> int:
+    """The daily question limit: QUERIES_PER_DAY if it is set, else the default. A bad value stops the app at startup,
+    as a bad MAX_UPLOAD_CHUNKS does (upload.chunk_limit)."""
+    if not setting:
+        return DEFAULT_QUERIES_PER_DAY
+    if not setting.strip().isdigit() or int(setting) < 1:
+        raise ValueError(f"QUERIES_PER_DAY must be a whole number, at least 1: {setting!r} isn't")
+    return int(setting)
+
+
+QUERIES_PER_DAY = question_limit(os.getenv("QUERIES_PER_DAY"))
 
 
 def peak_memory_mb() -> float:
@@ -103,6 +124,37 @@ def read_documents_with_retry() -> list[dict]:
     return read_documents_to_index()
 
 
+@dataclass
+class QuestionCount:
+    """The questions asked on one day (UTC), for the daily limit (QUERIES_PER_DAY). Startup starts it from the audit
+    log; from then on it is counted here, in memory, and changed only while QUESTION_LOCK is held."""
+    day: date
+    asked: int
+
+
+def utc_now() -> datetime:
+    """The current time in UTC: the daily question limit's clock. A function of its own, so a test can set the time."""
+    return datetime.now(timezone.utc)
+
+
+def questions_asked_today(now: datetime) -> QuestionCount:
+    """Today's count for the daily question limit, from the audit log: every question answered since midnight UTC, a
+    refusal included. So a restart, a deploy or a wake-up from sleep doesn't hand out a fresh day's questions.
+
+    Read after the documents, so the database is awake. If it can't be read even so, the count starts at 0 and the log
+    says why: the limit guards the model's credits, and refusing every question until the next restart would be worse
+    than allowing up to one more day's worth.
+    """
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    try:
+        asked = count_questions_since(midnight)
+    except SQLAlchemyError:
+        logger.exception("startup: today's questions couldn't be counted, so the daily limit counts from 0")
+        asked = 0
+    logger.info(f"startup: {asked} questions asked today (UTC), of at most {QUERIES_PER_DAY}")
+    return QuestionCount(day=now.date(), asked=asked)
+
+
 def load_reviewers() -> dict[str, str]:
     """REVIEWER_TOKENS, read once at startup. A malformed value means no reviewers, not no service.
 
@@ -145,6 +197,7 @@ async def lifespan(app: FastAPI):
     indexed, failed = index_documents(app.state.collection, read_documents_with_retry())
     app.state.indexed_documents = set(indexed)
     app.state.failed_documents = failed
+    app.state.questions_today = questions_asked_today(utc_now())  # from the final ship: the daily question limit
     logger.info(f"startup: index ready in {time.perf_counter() - started:.1f} s: {len(indexed)} documents, "
                 f"{app.state.collection.count()} chunks, {len(failed)} failed; peak memory {peak_memory_mb():.0f} MB")
     yield
@@ -226,11 +279,73 @@ def health(request: Request):
     }
 
 
+# Reads "Authorization: Bearer <token>", and gives /docs its Authorize button. auto_error=False, so that a missing
+# header, or one of another scheme, gets the same 401 as a wrong token, from reviewer() below.
+BEARER = HTTPBearer(auto_error=False)
+
+
+def reviewer_name(request: Request, credentials: HTTPAuthorizationCredentials | None) -> str | None:
+    """The name of the reviewer whose token came with the request, or None: no token, a wrong one, or none configured.
+    The token is compared with every configured one in constant time (auth.reviewer_for)."""
+    return reviewer_for(credentials.credentials if credentials else "", request.app.state.reviewers)
+
+
+def reviewer(request: Request, credentials: HTTPAuthorizationCredentials | None = Depends(BEARER)) -> str:
+    """The name of the reviewer whose token came with the request; otherwise 401, before the route runs.
+
+    The routes that change governance depend on it, and from the final ship /upload too. A missing token, a wrong one
+    and none configured all get the same answer, and the log never holds the token sent.
+    """
+    name = reviewer_name(request, credentials)
+    if name is None:
+        logger.warning(f"refused {request.method} {request.url.path!r}: no valid reviewer token")
+        raise HTTPException(status_code=401, detail="a reviewer token is required",
+                            headers={"WWW-Authenticate": "Bearer"})
+    return name
+
+
+def seconds_until_midnight(now: datetime) -> int:
+    """Whole seconds from `now`, in UTC, until the next midnight UTC, at least 1: when the daily question limit
+    resets, for Retry-After."""
+    midnight = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    return max(1, math.ceil((midnight - now).total_seconds()))
+
+
+def question_retry_after(count: QuestionCount, now: datetime, by_reviewer: bool) -> int | None:
+    """None if this question may be answered, and it is counted; otherwise the seconds until the limit resets.
+
+    `count` is the day's (app.state.questions_today), started again at the first question of a new day (UTC). A
+    reviewer's question is counted but never refused. A refused one isn't counted: it cost nothing. Called only while
+    QUESTION_LOCK is held, since questions run in worker threads at the same time.
+    """
+    if count.day != now.date():
+        count.day, count.asked = now.date(), 0
+    if count.asked >= QUERIES_PER_DAY and not by_reviewer:
+        return seconds_until_midnight(now)
+    count.asked += 1
+    return None
+
+
 @app.post("/query")
-def query(q: Query, request: Request):
-    """ModelUnavailable becomes a 503 (model_unavailable); any other failure, a 500 (internal_error)."""
+def query(q: Query, request: Request, credentials: HTTPAuthorizationCredentials | None = Depends(BEARER)):
+    """ModelUnavailable becomes a 503 (model_unavailable); any other failure, a 500 (internal_error).
+
+    From the final ship, at most QUERIES_PER_DAY questions are answered a day (UTC), across all visitors; past that,
+    429 with Retry-After, before anything is embedded, read or sent to the model. A question sent with a valid
+    reviewer token is counted but never refused, so a stranger who uses up the day's questions can't stop a demo. A
+    wrong or stale token gets no 401 here, since anyone may ask: that question is counted like anyone's.
+    """
     if not q.question.strip():
         raise HTTPException(status_code=400, detail="question cannot be empty")
+    by_reviewer = reviewer_name(request, credentials) is not None
+    with QUESTION_LOCK:
+        retry_after = question_retry_after(request.app.state.questions_today, utc_now(), by_reviewer)
+    if retry_after is not None:
+        logger.warning(f"refused a question: today's {QUERIES_PER_DAY} questions are used up")
+        raise HTTPException(status_code=429,
+                            detail=f"today's questions are used up: the limit is {QUERIES_PER_DAY} a day, and it "
+                                   f"resets at 00:00 UTC",
+                            headers={"Retry-After": str(retry_after)})
     return answer_question(q.question, request.app.state.collection, request.app.state.client)
 
 
@@ -277,14 +392,19 @@ def upload(
     review_date: str = Form(...),
     # From P2.1. A client that doesn't send it, as the dashboard before P2.1 doesn't, uploads an internal policy.
     doc_type: str = Form(DEFAULT_DOC_TYPE),
+    actor: str = Depends(reviewer),  # from the final ship
 ):
     """Check everything, embed, then one insert, then index, then extract its obligations. A failed upload leaves
     nothing behind; a failed extraction doesn't fail the upload.
 
     A plain `def`, not `async def`: FastAPI runs it in a worker thread, so parsing and embedding a
     large PDF don't hold up other requests. Nothing is written to disk. One document is indexed at a
-    time: an upload or a reinstate arriving meanwhile is refused with 503. No token is needed, so one
-    client address may upload UPLOADS_PER_HOUR times in an hour, rejected files included; then 429.
+    time: an upload or a reinstate arriving meanwhile is refused with 503.
+
+    From the final ship, uploading needs a reviewer token: before, anyone with the link could upload into
+    production, and a stranger's document would turn up in a demo, BRONZE but still there. Without one, 401 before
+    the route runs, so nothing is stored or counted (FastAPI has received the file by then). A reviewer's client
+    address may still upload UPLOADS_PER_HOUR times in an hour, rejected files included; then 429.
     """
     if not UPLOAD_LOCK.acquire(blocking=False):
         raise indexing_busy()
@@ -306,7 +426,7 @@ def upload(
                                 owner=owner, version=version, review_date=review_date, doc_type=doc_type)
     finally:
         UPLOAD_LOCK.release()
-    logger.info(f"upload stored {result['filename']}: {result['chunks']} chunks in "
+    logger.info(f"upload stored {result['filename']} by {actor}: {result['chunks']} chunks in "
                 f"{time.perf_counter() - started:.1f} s; peak memory {peak_memory_mb():.0f} MB")
     return result
 
@@ -370,25 +490,6 @@ def process_upload(state: State, raw_name: str | None, data: bytes, *, owner: st
     return {"filename": prepared.filename, "chunks": len(prepared.chunks), "approved": False,
             "doc_type": prepared.doc_type, "extraction_status": extraction["status"],
             "obligations": extraction["accepted"], "injection_flags": prepared.injection_flags}
-
-
-# Reads "Authorization: Bearer <token>", and gives /docs its Authorize button. auto_error=False, so that a missing
-# header, or one of another scheme, gets the same 401 as a wrong token, from reviewer() below.
-BEARER = HTTPBearer(auto_error=False)
-
-
-def reviewer(request: Request, credentials: HTTPAuthorizationCredentials | None = Depends(BEARER)) -> str:
-    """The name of the reviewer whose token came with the request; otherwise 401, before the route reads anything.
-
-    The routes that change governance depend on it. A missing token, a wrong one and none configured all get the
-    same answer, and the log never holds the token sent.
-    """
-    name = reviewer_for(credentials.credentials if credentials else "", request.app.state.reviewers)
-    if name is None:
-        logger.warning(f"refused {request.method} {request.url.path!r}: no valid reviewer token")
-        raise HTTPException(status_code=401, detail="a reviewer token is required",
-                            headers={"WWW-Authenticate": "Bearer"})
-    return name
 
 
 @app.get("/reviewer")

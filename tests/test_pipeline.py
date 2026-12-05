@@ -99,7 +99,7 @@ def test_with_no_chunk_under_the_cutoff_the_model_is_not_asked_and_no_distance_i
     collection = FakeCollection([(TEXTS[1], IDS[1], 1.3, METAS[1])])
     result = pipeline.answer_question("Who is our DPO?", collection, None, today=TODAY, generate=no_model)
     assert result["tier"] == "BRONZE"
-    assert result["sources"] == []
+    assert (result["sources"], result["headings"]) == ([], [])
     assert result["refused"] is True
     assert result["timings_ms"]["generation"] is None  # not 0: the model wasn't asked
     assert result["timings_ms"]["governance"] is None  # nothing to read governance for
@@ -119,7 +119,22 @@ def test_the_audit_row_names_exactly_the_chunks_that_passed_the_filter_with_the_
     # approved and review_date: the state the tier was decided from, so the row shows which state that was
     assert logged[0]["chunks"] == [{"chunk_id": IDS[0], "source": "gdpr_ch3.txt",
                                     "content_hash": content_hash(TEXTS[0]), "distance": 0.785,
-                                    "approved": True, "review_date": "2027-05-25"}]
+                                    "approved": True, "review_date": "2027-05-25", "heading": "Art. 33 GDPR"}]
+
+
+def test_each_source_comes_with_its_heading_in_the_reply_and_in_the_audit_row(logged):
+    """From the final ship: the heading each source starts with, in the sources' own order, and None for a chunk without
+    one (here, one packed line by line), so the dashboard can show "[3] gdpr_ch3.txt · Art. 33 GDPR"."""
+    packed = "Notify the supervisory authority within 72 hours."
+    (packed_id,), (packed_meta,) = pipeline.chunk_ids_and_metadata("gdpr_ch3.txt", [packed])
+    collection = FakeCollection([(RETENTION_TEXTS[1], RETENTION_IDS[1], 0.6, RETENTION_METAS[1]),
+                                 (packed, packed_id, 0.65, packed_meta),
+                                 (TEXTS[0], IDS[0], 0.7, METAS[0])])
+    result = pipeline.answer_question("How fast must a breach be reported?", collection, None, today=TODAY,
+                                      generate=answers("Within 72 hours [3]."))
+    assert result["sources"] == [RETENTION_IDS[1], packed_id, IDS[0]]
+    assert result["headings"] == ["Section 2. Breach Notification", None, "Art. 33 GDPR"]
+    assert [chunk["heading"] for chunk in logged[0]["chunks"]] == result["headings"]
 
 
 def test_a_refusal_shows_a_fixed_answer_in_the_response_and_in_the_audit_row(logged):

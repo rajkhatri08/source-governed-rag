@@ -370,11 +370,15 @@ def answer_question(question: str, collection: Collection, client: genai.Client,
         answer = NO_SOURCE_ANSWER
         tier, reason = "BRONZE", NO_RELEVANT_SOURCE
 
-    # Each chunk the answer was drawn from, with enough to find its exact text again, and the governance state its
-    # document had when the tier was decided.
+    # From the final ship, the heading each chunk starts with ("Art. 33 GDPR"; None without one), in the same order as
+    # the sources, so the dashboard can show where each numbered source comes from. Read from the chunk's own text.
+    headings = [chunk_heading(chunk["text"]) for chunk in chunks]
+    # Each chunk the answer was drawn from, with enough to find its exact text again, the governance state its
+    # document had when the tier was decided, and its heading.
     audit_chunks = [{"chunk_id": chunk["chunk_id"], "source": chunk["source"], "content_hash": chunk["content_hash"],
-                     "distance": chunk["distance"], "approved": chunk["approved"], "review_date": chunk["review_date"]}
-                    for chunk in chunks]
+                     "distance": chunk["distance"], "approved": chunk["approved"], "review_date": chunk["review_date"],
+                     "heading": heading}
+                    for chunk, heading in zip(chunks, headings)]
     write_started = time.perf_counter()
     log_query_db(question, answer=answer, tier=tier, reason=reason, chunks=audit_chunks, warnings=warnings,
                  conflicts=conflicts)
@@ -396,5 +400,6 @@ def answer_question(question: str, collection: Collection, client: genai.Client,
         "warnings": warnings,
         "sources": [chunk["chunk_id"] for chunk in chunks],
         "distances": [chunk["distance"] for chunk in chunks],
+        "headings": headings,  # from the final ship
         "timings_ms": timings,
     }

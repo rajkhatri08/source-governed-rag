@@ -2,7 +2,7 @@ import os
 import json
 from dotenv import load_dotenv
 from sqlalchemy import (create_engine, CheckConstraint, Column, ForeignKey, Integer, String, Float, DateTime, Text,
-                        Boolean, REAL, UniqueConstraint, or_, text)
+                        Boolean, REAL, UniqueConstraint, func, or_, text)
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import declarative_base, sessionmaker
@@ -187,6 +187,17 @@ def audit_entry_to_dict(r: AuditEntry) -> dict:
         "warnings": json.loads(r.warnings),
         "conflicts": json.loads(r.conflicts) if r.conflicts is not None else None,  # from P2.4
     }
+
+
+def count_questions_since(since: datetime) -> int:
+    """How many audit rows were written from `since` on, an instant in UTC: every question answered since then, a
+    refusal included. From the final ship, startup counts today's, for the daily question limit. Rows from before P0.2
+    have no created_at, and aren't counted."""
+    session = Session()
+    try:
+        return session.query(func.count(AuditEntry.id)).filter(AuditEntry.created_at >= since).scalar()
+    finally:
+        session.close()
 
 
 def read_log_db():

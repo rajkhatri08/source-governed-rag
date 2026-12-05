@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -340,6 +341,26 @@ def test_the_audit_log_reads_back_newest_first_in_utc_with_no_distance_when_noth
     assert (older["top_distance"], older["chunks"], older["warnings"], older["conflicts"]) == (
         0.785, [chunk], ["review overdue: policy.txt"], [conflict])
     assert older["timestamp"].endswith("+00:00")
+
+
+def test_the_questions_since_an_instant_are_the_audit_rows_written_from_it_on(database):
+    """From the final ship: startup counts today's (UTC) this way, for the daily question limit."""
+    def audited_at(created_at: datetime) -> None:
+        entry = db.new_audit_entry("How fast must a breach be reported?", answer="Within 72 hours.", tier="GOLD",
+                                   reason="answered from an approved, current source", chunks=[], warnings=[],
+                                   conflicts=[])
+        entry.created_at = created_at
+        session = db.Session()
+        session.add(entry)
+        session.commit()
+        session.close()
+
+    midnight = datetime(2026, 12, 6, tzinfo=timezone.utc)
+    audited_at(midnight - timedelta(seconds=1))  # the day before, just
+    audited_at(midnight)
+    audited_at(midnight + timedelta(hours=12))
+    assert db.count_questions_since(midnight) == 2
+    assert db.count_questions_since(midnight + timedelta(days=1)) == 0
 
 
 def test_the_test_database_is_reachable(database):

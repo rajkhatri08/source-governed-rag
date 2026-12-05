@@ -1,5 +1,6 @@
 import logging
 import os
+from datetime import date, datetime, timezone
 from urllib.parse import quote
 
 import httpx
@@ -58,7 +59,8 @@ def app_state(monkeypatch) -> State:
     its own back afterwards.
     """
     state = State({"collection": FakeIndex(), "client": None, "indexed_documents": {"gdpr_ch3.txt"},
-                   "failed_documents": [], "reviewers": REVIEWERS, "recent_uploads": {}})
+                   "failed_documents": [], "reviewers": REVIEWERS, "recent_uploads": {},
+                   "questions_today": api.QuestionCount(day=api.utc_now().date(), asked=0)})
     monkeypatch.setattr(api.app, "state", state)
     monkeypatch.setattr(api, "database_reachable", lambda: True)
     monkeypatch.setattr(api, "document_exists", lambda filename: False)
@@ -72,8 +74,10 @@ def client(app_state) -> TestClient:
     return TestClient(api.app)  # not `with TestClient(...)`, which would run the startup
 
 
-def upload(client: TestClient, name: str, data: bytes, **fields):
-    return client.post("/upload", files={"file": (name, data)}, data={**FIELDS, **fields})
+def upload(client: TestClient, name: str, data: bytes, headers: dict | None = None, **fields):
+    """POST /upload as raj, a reviewer (from the final ship, uploading needs a token), unless `headers` differ."""
+    return client.post("/upload", files={"file": (name, data)}, data={**FIELDS, **fields},
+                       headers=AS_RAJ if headers is None else headers)
 
 
 def must_not_be_called(*args, **kwargs):
@@ -175,7 +179,7 @@ def test_an_upload_logs_its_size_then_its_chunks_seconds_and_peak_memory(client,
     assert upload(client, "policy.txt", b"Section 1. Scope").status_code == 200
     received, stored = [record.getMessage() for record in caplog.records if record.name == "api"]
     assert received.startswith("upload received: 16 bytes; peak memory so far ")
-    assert stored.startswith("upload stored policy.txt: 1 chunks in ")
+    assert stored.startswith("upload stored policy.txt by raj: 1 chunks in ")  # from the final ship: by whom
     assert stored.endswith(" MB")
 
 
@@ -255,13 +259,29 @@ def test_a_governance_change_without_a_valid_reviewer_token_is_401_before_anythi
     assert response.headers["www-authenticate"] == "Bearer"
 
 
-def test_with_reviewer_tokens_unset_or_malformed_every_governance_change_is_401(client, monkeypatch, app_state):
+@pytest.mark.parametrize("headers", WITHOUT_A_VALID_TOKEN, ids=WITHOUT_A_VALID_TOKEN_IDS)
+def test_an_upload_without_a_valid_reviewer_token_is_401_before_anything_is_stored_or_counted(client, monkeypatch,
+                                                                                              app_state, headers):
+    """From the final ship: before, anyone with the link could upload into production."""
+    monkeypatch.setattr(api, "process_upload", must_not_be_called)
+    response = upload(client, "policy.txt", b"Section 1. Scope", headers=headers)
+    assert response.status_code == 401
+    assert response.json() == {"detail": "a reviewer token is required"}
+    assert response.headers["www-authenticate"] == "Bearer"
+    assert app_state.recent_uploads == {}  # the hourly limit counted nothing
+    assert not api.UPLOAD_LOCK.locked()
+
+
+def test_with_reviewer_tokens_unset_or_malformed_every_governance_change_and_upload_is_401(client, monkeypatch,
+                                                                                           app_state):
     app_state.reviewers = {}  # what startup keeps when REVIEWER_TOKENS is unset, or malformed
     monkeypatch.setattr(api, "set_approved", must_not_be_called)
     monkeypatch.setattr(api, "set_doc_type", must_not_be_called)
+    monkeypatch.setattr(api, "process_upload", must_not_be_called)
     assert client.post("/documents/policy.txt/approve", headers=AS_RAJ).status_code == 401
     assert client.post("/documents/policy.txt/doc-type", json={"doc_type": "regulation"},
                        headers=AS_RAJ).status_code == 401
+    assert upload(client, "policy.txt", b"Section 1. Scope").status_code == 401  # from the final ship
 
 
 def test_a_refused_change_is_logged_without_the_token_that_was_sent(client, caplog):
@@ -280,6 +300,17 @@ def test_the_dashboard_may_send_a_token_and_can_read_a_401(client):
     refused = client.post("/documents/policy.txt/approve", headers={"Origin": DASHBOARD})
     assert refused.status_code == 401
     assert refused.headers["access-control-allow-origin"] == DASHBOARD
+
+
+@pytest.mark.parametrize("path", ["/query", "/upload"])
+def test_the_dashboard_may_send_a_token_with_a_question_or_an_upload(client, path):
+    # From the final ship: a signed-in reviewer's question carries the token (the daily limit never refuses it), and
+    # an upload needs it
+    preflight = client.options(path, headers={
+        "Origin": DASHBOARD, "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "authorization,content-type"})
+    assert preflight.status_code == 200
+    assert "authorization" in preflight.headers["access-control-allow-headers"].lower()
 
 
 @pytest.mark.parametrize("headers, name", [(AS_RAJ, "raj"), (AS_SECOND, "reviewer2")])
@@ -476,11 +507,114 @@ def test_health_is_degraded_and_names_a_document_that_failed_to_index(client, ap
 
 
 @pytest.mark.parametrize("question", ["", "   "])
-def test_an_empty_question_is_400_and_never_reaches_the_model(client, monkeypatch, question):
+def test_an_empty_question_is_400_and_never_reaches_the_model(client, monkeypatch, app_state, question):
     monkeypatch.setattr(api, "answer_question", must_not_be_called)
     response = client.post("/query", json={"question": question})
     assert response.status_code == 400
     assert response.json() == {"detail": "question cannot be empty"}
+    assert app_state.questions_today.asked == 0  # nor counted toward the daily limit
+
+
+# From the final ship: the daily question limit
+TONIGHT = datetime(2026, 12, 6, 23, 0, tzinfo=timezone.utc)  # an hour before the limit resets
+
+
+@pytest.fixture
+def asked(monkeypatch, app_state) -> list[str]:
+    """The daily limit at 2, the clock at TONIGHT with nothing asked yet, and answer_question replaced: the questions
+    it gets are recorded in the list returned, instead of being answered."""
+    questions = []
+    monkeypatch.setattr(api, "QUERIES_PER_DAY", 2)
+    monkeypatch.setattr(api, "utc_now", lambda: TONIGHT)
+    app_state.questions_today = api.QuestionCount(day=TONIGHT.date(), asked=0)
+
+    def answer_question(question, collection, client):
+        questions.append(question)
+        return {"answer": "Within 72 hours."}
+
+    monkeypatch.setattr(api, "answer_question", answer_question)
+    return questions
+
+
+def ask(client: TestClient, question: str, headers: dict | None = None):
+    """POST /query from the dashboard's origin, with `headers` (a reviewer's token, say) if given."""
+    return client.post("/query", json={"question": question}, headers={"Origin": DASHBOARD, **(headers or {})})
+
+
+def test_past_the_daily_limit_a_question_is_429_until_midnight_utc_before_anything_is_asked(client, asked):
+    assert ask(client, "one").status_code == 200
+    assert ask(client, "two").status_code == 200
+    refused = ask(client, "three")
+    assert refused.status_code == 429
+    assert refused.json() == {"detail": "today's questions are used up: the limit is 2 a day, and it resets at "
+                                        "00:00 UTC"}
+    assert refused.headers["retry-after"] == "3600"  # TONIGHT is 23:00 UTC
+    assert refused.headers["access-control-allow-origin"] == DASHBOARD  # so the dashboard can show why
+    assert asked == ["one", "two"]  # the third was never embedded, read or sent to the model
+
+
+def test_a_reviewers_question_is_counted_but_never_refused(client, asked, app_state):
+    assert ask(client, "one").status_code == 200
+    assert ask(client, "two", AS_RAJ).status_code == 200
+    assert ask(client, "three", AS_SECOND).status_code == 200  # past the limit, and answered all the same
+    assert app_state.questions_today.asked == 3
+    assert ask(client, "four").status_code == 429  # a visitor's is refused
+
+
+def test_a_question_with_a_wrong_token_gets_no_401_and_counts_like_anyones(client, asked):
+    wrong = {"Authorization": "Bearer a-wrong-token"}
+    assert ask(client, "one", wrong).status_code == 200
+    assert ask(client, "two", wrong).status_code == 200
+    assert ask(client, "three", wrong).status_code == 429
+
+
+def test_the_days_count_starts_again_at_midnight_utc(monkeypatch):
+    monkeypatch.setattr(api, "QUERIES_PER_DAY", 2)
+    count = api.QuestionCount(day=TONIGHT.date(), asked=2)
+    assert api.question_retry_after(count, TONIGHT, by_reviewer=False) == 3600
+    assert count.asked == 2  # a refused question isn't counted
+    just_after = datetime(2026, 12, 7, 0, 0, 1, tzinfo=timezone.utc)
+    assert api.question_retry_after(count, just_after, by_reviewer=False) is None
+    assert (count.day, count.asked) == (just_after.date(), 1)
+
+
+@pytest.mark.parametrize("now, seconds", [
+    (datetime(2026, 12, 6, 23, 0, tzinfo=timezone.utc), 3600),
+    (datetime(2026, 12, 6, 23, 59, 59, 500000, tzinfo=timezone.utc), 1),  # rounded up, never 0
+    (datetime(2026, 12, 6, 0, 0, tzinfo=timezone.utc), 86400),
+])
+def test_retry_after_is_the_seconds_until_midnight_utc(now, seconds):
+    assert api.seconds_until_midnight(now) == seconds
+
+
+def test_startup_counts_todays_questions_from_the_audit_log(monkeypatch):
+    since = []
+
+    def counted(instant: datetime) -> int:
+        since.append(instant)
+        return 37
+
+    monkeypatch.setattr(api, "count_questions_since", counted)
+    count = api.questions_asked_today(datetime(2026, 12, 6, 15, 30, tzinfo=timezone.utc))
+    assert count == api.QuestionCount(day=date(2026, 12, 6), asked=37)
+    assert since == [datetime(2026, 12, 6, 0, 0, tzinfo=timezone.utc)]  # from midnight UTC
+
+
+def test_if_todays_questions_cant_be_counted_at_startup_the_count_starts_at_0(monkeypatch, caplog):
+    monkeypatch.setattr(api, "count_questions_since", database_down)
+    assert api.questions_asked_today(TONIGHT) == api.QuestionCount(day=TONIGHT.date(), asked=0)
+    assert "today's questions couldn't be counted, so the daily limit counts from 0" in caplog.text
+
+
+@pytest.mark.parametrize("setting, limit", [(None, 200), ("", 200), ("50", 50), (" 7 ", 7)])
+def test_the_daily_limit_is_200_unless_queries_per_day_says_otherwise(setting, limit):
+    assert api.question_limit(setting) == limit
+
+
+@pytest.mark.parametrize("setting", ["0", "-1", "ten", "1.5"])
+def test_a_daily_limit_that_isnt_a_positive_whole_number_stops_the_app(setting):
+    with pytest.raises(ValueError, match="QUERIES_PER_DAY must be a whole number, at least 1"):
+        api.question_limit(setting)
 
 
 def database_down(*args) -> None:
@@ -518,7 +652,8 @@ def test_startup_stops_if_the_database_never_answers(monkeypatch):
 def stored_client(database, monkeypatch) -> TestClient:
     # The real SDK, no network: an upload's extraction (P2.2) finds no obligation unless a test says otherwise
     state = State({"collection": new_index(), "client": fake_gemini(lambda request: reply_with_claims([])),
-                   "indexed_documents": set(), "failed_documents": [], "reviewers": REVIEWERS, "recent_uploads": {}})
+                   "indexed_documents": set(), "failed_documents": [], "reviewers": REVIEWERS, "recent_uploads": {},
+                   "questions_today": api.QuestionCount(day=api.utc_now().date(), asked=0)})
     monkeypatch.setattr(api.app, "state", state)
     monkeypatch.setattr(api, "embed", fake_embed)
     # A question gets fake_embed's vector too, so every chunk in the index is at distance 0 from it, and the 79 MB
@@ -768,7 +903,8 @@ def test_an_answered_question_is_audited_with_the_chunk_it_used_and_its_state(st
         "How fast must a breach be reported?", "Within 72 hours.", "GOLD")
     assert entry["chunks"] == [{"chunk_id": POLICY_ID, "source": "policy.txt",
                                 "content_hash": content_hash(POLICY_TEXT), "distance": 0.785,
-                                "approved": True, "review_date": FAR_AHEAD}]
+                                "approved": True, "review_date": FAR_AHEAD, "heading": "Section 2. Breaches"}]
+    assert answered["headings"] == ["Section 2. Breaches"]  # from the final ship: beside each numbered source
     assert (answered["conflicts"], entry["conflicts"]) == ([], [])  # one source: nothing to compare (P2.4)
     assert entry["timestamp"].endswith("+00:00")
 
