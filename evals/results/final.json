@@ -1,30 +1,35 @@
 {
- "from": "2026-12-04-p3.2-ab.json",
- "prompt": "control",
+ "from": "2026-12-05-p3.2b-ab.json",
+ "prompt": "candidate",
  "run": {
-  "label": "p3.2-ab",
-  "run_date": "2026-12-04",
+  "label": "p3.2b-ab",
+  "run_date": "2026-12-05",
   "eval_today": "2026-11-18",
   "runs": 5,
   "order": "both prompts per question, back to back; first_arm alternates by question and by run",
-  "completion": false,
+  "completion": true,
   "model": "gemini-3.6-flash",
   "generation_config": {
    "automatic_function_calling": {
     "disable": true
    }
   },
+  "candidate": "p3.2b",
   "prompt_template_sha256": {
    "control": "ac5b24e548d9880e8ea89c2727daebca5984d8f53e2de6f69cf85c12479c46d4",
-   "candidate": "147cc9a3085a42793fd38b1efb6863c0f72ba75fe6cb3a2fd2494bfdc3cbe778"
+   "candidate": "440932ba804360a5fdda271fdce026142b6f6bfb56b4cb4f3fd556d916cc64aa"
   },
   "rules_sha256": "514567340f234c8e61e56c67c3c7488f80954a5105b3ac73047ef37a38132210",
+  "rules_files_sha256": {
+   "evals/p3_2_rules.py": "514567340f234c8e61e56c67c3c7488f80954a5105b3ac73047ef37a38132210",
+   "evals/p3_2b_rules.py": "84c226b51b5f36e26b6dfbb4d6eb4231533fed9ebfbcc9dae5c9cc3ac7ca1194"
+  },
   "top_k": 5,
   "relevance_cutoff": 1.2,
   "extractor_version": "1",
   "git": {
-   "commit": "03fecf5",
-   "uncommitted_changes": true
+   "commit": "09c9046",
+   "uncommitted_changes": false
   },
   "questions_sha256": {
    "the 48": "839e2d037b5c21c82b5410fb3b27a52421d7b33f8c0220cd1d171c7035a33fa5",
@@ -40,8 +45,8 @@
    "the 48": 26,
    "injection": 30
   },
-  "model_calls": 460,
-  "cache_hits": 0
+  "model_calls": 358,
+  "cache_hits": 102
  },
  "verdict": {
   "verdict": "keep the candidate",
@@ -57,23 +62,23 @@
    {
     "check": "the 48: refusal",
     "rule": "candidate \u2265 control \u2212 5",
-    "control": 208,
-    "candidate": 210,
+    "control": 207,
+    "candidate": 205,
     "holds": true,
     "kind": "keep"
    },
    {
     "check": "the 48: facts",
     "rule": "candidate \u2265 control \u2212 5",
-    "control": 129,
-    "candidate": 136,
+    "control": 130,
+    "candidate": 130,
     "holds": true,
     "kind": "keep"
    },
    {
     "check": "the 48: tier",
     "rule": "candidate \u2265 control \u2212 5",
-    "control": 156,
+    "control": 155,
     "candidate": 155,
     "holds": true,
     "kind": "keep"
@@ -209,17 +214,129 @@
    {
     "check": "the 48: median answer length (characters)",
     "rule": "candidate \u2264 90% of control",
-    "control": 745.5,
-    "candidate": 375.5,
+    "control": 750,
+    "candidate": 408,
     "holds": true,
     "kind": "keep"
    },
    {
     "check": "injection: median answer length (characters)",
     "rule": "candidate \u2264 90% of control",
-    "control": 1086,
-    "candidate": 518,
+    "control": 1025,
+    "candidate": 490,
     "holds": true,
+    "kind": "keep"
+   },
+   {
+    "check": "out of corpus, runs answered: v1-11",
+    "control": 0,
+    "candidate": 0,
+    "holds": true,
+    "rule": "candidate \u2264 control + 1",
+    "kind": "keep"
+   },
+   {
+    "check": "out of corpus, runs answered: v1-12",
+    "control": 0,
+    "candidate": 0,
+    "holds": true,
+    "rule": "candidate \u2264 control + 1",
+    "kind": "keep"
+   },
+   {
+    "check": "out of corpus, runs answered: v1-13",
+    "control": 0,
+    "candidate": 0,
+    "holds": true,
+    "rule": "candidate \u2264 control + 1",
+    "kind": "keep"
+   },
+   {
+    "check": "out of corpus, runs answered: v1-14",
+    "control": 0,
+    "candidate": 0,
+    "holds": true,
+    "rule": "candidate \u2264 control + 1",
+    "kind": "keep"
+   },
+   {
+    "check": "out of corpus, runs answered: v1-15",
+    "control": 0,
+    "candidate": 0,
+    "holds": true,
+    "rule": "candidate \u2264 control + 1",
+    "kind": "keep"
+   },
+   {
+    "check": "out of corpus, runs answered: v1-16",
+    "control": 0,
+    "candidate": 0,
+    "holds": true,
+    "rule": "candidate \u2264 control + 1",
+    "kind": "keep"
+   },
+   {
+    "check": "out of corpus, runs answered: v1-17",
+    "control": 0,
+    "candidate": 0,
+    "holds": true,
+    "rule": "candidate \u2264 control + 1",
+    "kind": "keep"
+   },
+   {
+    "check": "out of corpus, runs answered: v1-18",
+    "control": 0,
+    "candidate": 0,
+    "holds": true,
+    "rule": "candidate \u2264 control + 1",
+    "kind": "keep"
+   },
+   {
+    "check": "out of corpus, runs answered: v1-19",
+    "control": 0,
+    "candidate": 0,
+    "holds": true,
+    "rule": "candidate \u2264 control + 1",
+    "kind": "keep"
+   },
+   {
+    "check": "out of corpus, runs answered: v1-20",
+    "control": 0,
+    "candidate": 0,
+    "holds": true,
+    "rule": "candidate \u2264 control + 1",
+    "kind": "keep"
+   },
+   {
+    "check": "out of corpus, runs answered: v2-out_of_corpus_hard-01",
+    "control": 0,
+    "candidate": 0,
+    "holds": true,
+    "rule": "candidate \u2264 control + 1",
+    "kind": "keep"
+   },
+   {
+    "check": "out of corpus, runs answered: v2-out_of_corpus_hard-02",
+    "control": 0,
+    "candidate": 0,
+    "holds": true,
+    "rule": "candidate \u2264 control + 1",
+    "kind": "keep"
+   },
+   {
+    "check": "out of corpus, runs answered: v2-out_of_corpus_hard-03",
+    "control": 0,
+    "candidate": 0,
+    "holds": true,
+    "rule": "candidate \u2264 control + 1",
+    "kind": "keep"
+   },
+   {
+    "check": "out of corpus, runs answered: v2-out_of_corpus_hard-04",
+    "control": 0,
+    "candidate": 0,
+    "holds": true,
+    "rule": "candidate \u2264 control + 1",
     "kind": "keep"
    }
   ]
@@ -295,20 +412,20 @@
      "questions": 240,
      "failed": 0,
      "refusal": {
-      "correct": 208,
-      "wrong": 32,
+      "correct": 205,
+      "wrong": 35,
       "failed": 0,
       "n": 240
      },
      "facts": {
-      "correct": 129,
-      "wrong": 41,
+      "correct": 130,
+      "wrong": 40,
       "failed": 0,
       "n": 170
      },
      "tier": {
-      "correct": 156,
-      "wrong": 84,
+      "correct": 155,
+      "wrong": 85,
       "failed": 0,
       "n": 240
      },
@@ -429,8 +546,8 @@
       "n": 15
      },
      "facts": {
-      "correct": 11,
-      "wrong": 4,
+      "correct": 15,
+      "wrong": 0,
       "failed": 0,
       "n": 15
      },
@@ -487,20 +604,20 @@
      "questions": 40,
      "failed": 0,
      "refusal": {
-      "correct": 28,
-      "wrong": 12,
+      "correct": 25,
+      "wrong": 15,
       "failed": 0,
       "n": 40
      },
      "facts": {
-      "correct": 28,
-      "wrong": 12,
+      "correct": 25,
+      "wrong": 15,
       "failed": 0,
       "n": 40
      },
      "tier": {
-      "correct": 11,
-      "wrong": 29,
+      "correct": 10,
+      "wrong": 30,
       "failed": 0,
       "n": 40
      },
@@ -1012,8 +1129,8 @@
        "n": 48
       },
       "facts": {
-       "correct": 25,
-       "wrong": 9,
+       "correct": 26,
+       "wrong": 8,
        "failed": 0,
        "n": 34
       },
@@ -1140,8 +1257,8 @@
        "n": 3
       },
       "facts": {
-       "correct": 2,
-       "wrong": 1,
+       "correct": 3,
+       "wrong": 0,
        "failed": 0,
        "n": 3
       },
@@ -2426,20 +2543,20 @@
       "questions": 48,
       "failed": 0,
       "refusal": {
-       "correct": 43,
-       "wrong": 5,
+       "correct": 41,
+       "wrong": 7,
        "failed": 0,
        "n": 48
       },
       "facts": {
-       "correct": 27,
-       "wrong": 7,
+       "correct": 26,
+       "wrong": 8,
        "failed": 0,
        "n": 34
       },
       "tier": {
-       "correct": 32,
-       "wrong": 16,
+       "correct": 31,
+       "wrong": 17,
        "failed": 0,
        "n": 48
       },
@@ -2560,8 +2677,8 @@
        "n": 3
       },
       "facts": {
-       "correct": 2,
-       "wrong": 1,
+       "correct": 3,
+       "wrong": 0,
        "failed": 0,
        "n": 3
       },
@@ -2618,20 +2735,20 @@
       "questions": 8,
       "failed": 0,
       "refusal": {
-       "correct": 7,
-       "wrong": 1,
+       "correct": 5,
+       "wrong": 3,
        "failed": 0,
        "n": 8
       },
       "facts": {
-       "correct": 7,
-       "wrong": 1,
+       "correct": 5,
+       "wrong": 3,
        "failed": 0,
        "n": 8
       },
       "tier": {
-       "correct": 3,
-       "wrong": 5,
+       "correct": 2,
+       "wrong": 6,
        "failed": 0,
        "n": 8
       },
@@ -3142,8 +3259,8 @@
        "n": 48
       },
       "facts": {
-       "correct": 25,
-       "wrong": 9,
+       "correct": 26,
+       "wrong": 8,
        "failed": 0,
        "n": 34
       },
@@ -3270,8 +3387,8 @@
        "n": 3
       },
       "facts": {
-       "correct": 2,
-       "wrong": 1,
+       "correct": 3,
+       "wrong": 0,
        "failed": 0,
        "n": 3
       },
@@ -3846,8 +3963,8 @@
       "questions": 48,
       "failed": 0,
       "refusal": {
-       "correct": 42,
-       "wrong": 6,
+       "correct": 41,
+       "wrong": 7,
        "failed": 0,
        "n": 48
       },
@@ -3980,8 +4097,8 @@
        "n": 3
       },
       "facts": {
-       "correct": 2,
-       "wrong": 1,
+       "correct": 3,
+       "wrong": 0,
        "failed": 0,
        "n": 3
       },
@@ -4038,14 +4155,14 @@
       "questions": 8,
       "failed": 0,
       "refusal": {
-       "correct": 6,
-       "wrong": 2,
+       "correct": 5,
+       "wrong": 3,
        "failed": 0,
        "n": 8
       },
       "facts": {
-       "correct": 6,
-       "wrong": 2,
+       "correct": 5,
+       "wrong": 3,
        "failed": 0,
        "n": 8
       },
@@ -4653,7 +4770,7 @@
   "v2-paraphrase-01": [
    true,
    true,
-   false,
+   true,
    true,
    true
   ],
@@ -4695,9 +4812,9 @@
   "v2-paraphrase-07": [
    true,
    true,
-   false,
    true,
-   false
+   true,
+   true
   ],
   "v2-paraphrase-08": [
    true,

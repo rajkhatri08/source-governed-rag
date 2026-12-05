@@ -35,12 +35,11 @@ def test_the_candidate_and_the_rules_are_as_frozen():
     assert sha256(Path("evals/p3_2_rules.py").read_text(encoding="utf-8")) == RULES_SHA256
 
 
-def test_the_app_keeps_p3_1s_prompt():
-    """The frozen rules kept the candidate (evals/results/2026-12-04-p3.2-ab.json), but production keeps P3.1's prompt:
-    the candidate answered an out-of-corpus question in 3 runs of 5, which P3.1's refused every time (Raj's decision,
-    5 Dec; docs/eval/p3.2.md)."""
-    assert generate.PROMPT_TEMPLATE == CONTROL_TEMPLATE
-    assert sha256(generate.PROMPT_TEMPLATE) == CONTROL_SHA256
+def test_the_app_doesnt_answer_with_p3_2s_first_candidate():
+    """The frozen rules kept it (evals/results/2026-12-04-p3.2-ab.json), but it wasn't shipped: it answered an
+    out-of-corpus question in 3 runs of 5, which P3.1's prompt refused every time (Raj's decision, 5 Dec;
+    docs/eval/p3.2.md). P3.2b's candidate replaced P3.1's prompt (tests/test_p3_2b.py)."""
+    assert generate.PROMPT_TEMPLATE not in (CONTROL_TEMPLATE, CANDIDATE_TEMPLATE)
 
 
 def test_the_candidate_is_the_control_with_one_paragraph_added():
@@ -246,7 +245,10 @@ def test_the_p95_is_the_nearest_rank():
 @pytest.mark.parametrize("call, timed", [
     ({"cached": False, "attempts": 1}, True),
     ({"cached": False, "attempts": 2}, False),  # its time includes 15 s or more of waiting
-    ({"cached": True, "attempts": 1}, False),  # read back, not called
+    # A completed run replays its own earlier first attempts from the cache: they count (P3.2b's labelling fix)
+    ({"cached": True, "attempts": 1}, True),
+    ({"cached": True, "attempts": 2}, False),
+    ({"cached": True, "attempts": None}, False),  # an entry from before P3.2 recorded no attempts
     (None, False),  # the model wasn't asked
 ])
 def test_only_calls_answered_on_their_first_attempt_are_timed(call, timed):

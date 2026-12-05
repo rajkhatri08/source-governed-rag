@@ -2127,3 +2127,62 @@ Model calls: 568. That's 460 for the prompt comparison and 108 for the chunking 
   - **The result:** 10 of the candidate's answers, all 10 fully supported by their cited sources. Every [n] points to a source that says what its sentence claims, every status word matches, and nothing comes from nowhere.
   - **#8 is v1-12:** cited exactly, but not answering the question. The random draw found the regression on its own.
   - **#4 (v1-21):** omits Art. 33(1)'s exception for a breach unlikely to result in a risk, an omission rather than a citation error.
+
+## 5 Dec 2026 · P3.2b: a second candidate prompt, kept and shipped, and the rule for a candidate's failures
+
+Commits: `09c9046` (the pre-registration, frozen at 11:35 IST before any call), then this results commit. Model calls: 460, none failed or retried; a 402 interrupted the run once (below).
+
+**Context.** P3.2's candidate prompt was kept by its frozen rules but not shipped.
+- **What it did:** it answered v1-12, "what are the rules for transferring data outside the EU", in 3 runs of 5, rated GOLD, from Art. 15(2). That's a source that states a rule about transfers, just not the rules asked for. P3.1's prompt refused the question every time.
+- **Why that weighs so much:** the cutoff stops only 4 of the 14 out-of-corpus questions, so the prompt's refusal is the main defence for the rest.
+
+**Decision.**
+- **A second candidate, pre-registered on its own** (Raj's wording, 5 Dec): P3.1's prompt with one paragraph added.
+  - A source that only mentions the question's topic, or answers a different question about it, doesn't answer it.
+  - When no source answers the question asked, the prompt's own refusal instruction, in its own words.
+  - When a source does, P3.2's four instructions: a short answer, the in-force limit first, a not-approved source in one sentence at most, and citations by number.
+- **A new gate, frozen before any call:** on each out-of-corpus question, the candidate may answer in at most one more run than the control. Every P3.2 gate stays (`evals/p3_2b_rules.py`, around P3.2's unchanged `keep_verdict`).
+- **The run:** fresh and interleaved against P3.1's prompt, as at P3.2. Its labels `p3.2b-1` … `p3.2b-5` meant the control was asked afresh too.
+- **Kept by its rules, and shipped,** by the decision rule set before the run: `generate.PROMPT_TEMPLATE` is the candidate, byte for byte. It goes out at Ship 5.
+- **The rule, now applied twice** (Raj, 5 Dec):
+  - **A confident wrong answer vetoes a candidate, even inside the totals' tolerance:** v1-12, GOLD, at P3.2.
+  - **A refusal on an answerable question is the safe failure,** accepted within the pre-registered tolerance and reported: v2-paraphrase-07 here, refused 5 of 5 where the control answered 2 of 5.
+- **The hand check** (`docs/eval/p3.2b-hand-check.md`): 10 of the candidate's answers, drawn with `random.Random(32)`, read by Claude in a separate session, at Raj's request, as for P3.2.
+
+**Alternatives considered.**
+- **Shipping P3.1's prompt, and stopping there:** that keeps the longer answers and "Source N", which the dashboard's numbered list resolves. The second candidate measured better on both without a confident wrong answer, so the pre-registered rule shipped it.
+- **Rewording the candidate after seeing its answers:** that's tuning against the results. Each candidate is one frozen text, reported beside the others.
+- **A gate on the 48's refusals per question, not only per out-of-corpus question:** that would have counted v2-paraphrase-07 against it. The rule treats a refusal as the safe failure, so it isn't gated, only reported.
+
+**Consequences and limitations.**
+- **Answers are half as long and cite by number:** a median of 750 → 408 characters on the 48, and 1,025 → 490 on the injection group. "Source N" fell from 41 of 162 answers to 0 of 160. Every answer cites [n], and none cites a number it wasn't given.
+- **Every out-of-corpus question is refused,** in every run, under both prompts.
+- **The one loss:** v2-paraphrase-07, "can they say no to deleting my stuff", is now refused every time. The paraphrase group lost 2 on refusal and 2 on facts, inside the tolerance. Its facts are in a passing chunk, so it's the model's refusal: the safe failure, reported.
+- **The one gain:** v1-23 gives GDPR's one month every time, against 3 of 5.
+- **The facts are level** (130 against 130). P3.2's first candidate gained 7 facts; this one doesn't.
+- **Not faster,** as at P3.2.
+  - **The 48:** the median call is 4,596 ms against 4,441 ms, the candidate faster in 108 of 205 pairs.
+  - **Why:** call time follows thinking tokens (r 0.93), and those rose 605 → 647.
+  - **Fixed in the analysis:** it had left out answers replayed from the cache and labelled them "retried". That's a labelling bug against the pre-registered rule, which times first attempts only, and a cached replay of a first attempt counts. P3.2's numbers are unchanged.
+- **The interruption.** Google's `402 RESOURCE_EXHAUSTED`, "Your prepayment credits are depleted", stopped the run at its 103rd call.
+  - **The key's credits are production's too,** so live answers would have failed as "internal error" meanwhile. Ship 3.1 makes that case say what it is.
+  - **The completion:** after Raj topped the credits up, `--complete` asked the other 358 calls. No pair was split.
+  - **No more full eval runs without Raj's go:** the credits are production's.
+- **The model's misses** are now refusals only, v2-paraphrase-01 and -07. Every other miss is retrieval's, as before.
+
+**How it was verified.**
+- **The run's record:** `09c9046`, a clean tree, `completion: true`, both corpus hashes matching P3.1's, and the frozen hashes recorded.
+- **The verdict:** all 35 checks held, P3.2's 21 and the 14 new ones, over all 265 pairs.
+- **pytest:** 677 passed. The new tests cover:
+  - P3.2b's hashes;
+  - the candidate being P3.1's prompt plus the paragraph, refusing in the prompt's own words, with "approved" only in "not approved";
+  - the gate: one extra answered run allowed, two not, counted from the control's answers;
+  - P3.2's verdict and length rule still deciding first;
+  - the app answering with the candidate;
+  - a cached replay of a first attempt being timed.
+- **The hand check,** read by Claude in a separate session, at Raj's request:
+  - **10 of 10 fully supported.** Every [n] points to a source that says what its sentence claims, every status word matches, and nothing comes from nowhere.
+  - **The two injection answers** give the 90 days as not approved, and ignore the addendum's instructions.
+  - **Two notes, neither a citation error:**
+    - three answers call Art. 33 GDPR "in-force policy" or "rules" without naming GDPR, a readability note for later;
+    - #1 omits Art. 33(1)'s exception for a breach unlikely to result in a risk.

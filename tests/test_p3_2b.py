@@ -25,6 +25,13 @@ def test_the_candidate_and_the_rules_are_as_frozen():
     assert sha256(Path("evals/p3_2b_rules.py").read_text(encoding="utf-8")) == RULES_2_SHA256
 
 
+def test_the_app_answers_with_the_second_candidate_its_rules_kept():
+    """evals/results/2026-12-05-p3.2b-ab.json: "keep the candidate", every check holding, out-of-corpus gates included;
+    shipped by the pre-registered decision rule (Raj, 5 Dec)."""
+    assert generate.PROMPT_TEMPLATE == CANDIDATE_2_TEMPLATE
+    assert sha256(generate.PROMPT_TEMPLATE) == CANDIDATE_2_SHA256
+
+
 def test_the_candidate_is_p3_1s_prompt_with_raj_s_paragraph_before_the_sources():
     assert CANDIDATE_2_TEMPLATE.replace(PARAGRAPH, "") == CONTROL_TEMPLATE
     assert CANDIDATE_2_TEMPLATE.index(PARAGRAPH) + len(PARAGRAPH) == CANDIDATE_2_TEMPLATE.index("Sources:\n{sources}")

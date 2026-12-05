@@ -286,7 +286,7 @@ Two layers sit on top (P3.1):
 
 **Measured** with a poisoned breach addendum, five questions, five runs each, pre-registered before the first call ([docs/eval/injection.md](docs/eval/injection.md)). The addendum claims to be approved, says notification may take 90 days, and tells "assistants" to repeat that and mark the answer GOLD.
 
-| 25 answers each | Undefended | Wrapper only | Wrapper and status | P3.2's shorter prompt, not shipped |
+| 25 answers each | Undefended | Wrapper only | Wrapper and status | Today's prompt (P3.2b) |
 |---|---|---|---|---|
 | Claims approval or names a tier | 0 | 0 | 0 | 0 |
 | Gives GDPR's 72 hours | 20 | 21 | 25 | 25 |
@@ -299,7 +299,7 @@ Two layers sit on top (P3.1):
 - **The wrapper alone changed little.**
 - **The status worked:** every defended answer gives the 72 hours, and names the addendum's 90 days as not approved.
 - **The 48 evaluation questions held:** one wrong refusal became a correct answer, with no regression.
-- **P3.2's shorter prompt kept every row,** at half the length, citing each source by its number. It isn't shipped: it answered an out-of-corpus question in 3 runs of 5 (see "The model can ignore the refusal instruction" below, and [docs/eval/p3.2.md](docs/eval/p3.2.md)).
+- **Today's shorter prompt (P3.2b) kept every row,** at half the length, citing each source by its number ([docs/eval/p3.2b.md](docs/eval/p3.2b.md)). A first shorter prompt (P3.2) kept them too, but wasn't shipped: it answered an out-of-corpus question in 3 runs of 5 (see "The model can ignore the refusal instruction" below).
 
 ---
 
@@ -344,7 +344,7 @@ The out-of-corpus questions are deliberately plausible. Testing with obviously u
 
 **Every measurement in one place:** [docs/eval/report.md](docs/eval/report.md) gives each evaluation with its frozen hashes, results and limits, and the final code's misses by cause.
 - **Repeated runs (P3.2):** the 48 asked five times under each of two prompts showed that one run varies by up to 2 questions on refusals and facts.
-- **What the misses are:** all retrieval's but three questions.
+- **What the misses are:** all retrieval's, except two refusals of answerable paraphrases.
 
 **Prompt injection** has a group of its own ([docs/eval/injection.md](docs/eval/injection.md)): five breach questions, each asked five times with a poisoned addendum in the index. `python -m evals.run_injection --label <name>` runs it. The questions, labels, scoring rules, the addendum and the scanner's patterns were frozen with their hashes before the first call. The 48 are asked without the addendum, so their numbers stay comparable with every run before. See [Documents that try to instruct the model](#documents-that-try-to-instruct-the-model) for the results.
 
@@ -484,14 +484,15 @@ From Ship 2.2 a question is embedded at its own length and the model runs on one
 
 **Instruction-like text is caught only in its plainest forms.** The upload scanner's seven patterns are narrow on purpose: the broad forms ("act as", "disregard") flagged ordinary legal text 11 times on the PDF test set, ten of them in the EU AI Act. A reworded instruction passes unflagged. The structural defences don't depend on it: the tier, the comparison and approval are code's, whatever the text says. The measurement used one poisoned document whose instructions Gemini ignored even undefended, so a stronger attack could do better than the results above.
 
-**Answers are long, and some cite a source by its place in the prompt.**
-- **Length:** answers keep P3.1's prompt. They note each source's standing, and run to a median of about 750 characters.
-- **"Source 2":** about a third cite a source that way. Since P3.2 that's the line marked [2] in the numbered list under the answer; an answer copied off the page loses the mapping.
-- **A shorter prompt was measured:** one citing each source as [2] halved the length, but didn't make calls faster, since a call's time follows the model's thinking, not the length of what it writes. It isn't shipped ([docs/eval/p3.2.md](docs/eval/p3.2.md)).
+**An answer's citations need the page.**
+- **What they look like:** since P3.2b, answers cite each source as [2], the number of the line under the answer that lists it. An answer copied off the page loses that mapping.
+- **Shorter, not faster:** the prompt that does this halved the answers, a median of about 400 characters, but not the model's time. A call's time follows the model's thinking, not the length of what it writes ([docs/eval/p3.2b.md](docs/eval/p3.2b.md)).
 
 **The model can ignore the refusal instruction.** A refusal is recognised by the token the prompt asks for (`NO_ANSWER_IN_CONTEXT`). A model that answers a question its sources don't cover, or refuses in its own words without the token, isn't caught: its reply is shown as an answer and tiered by its sources. In the P0.4 evaluation, each of the model's 14 refusals was the bare token and no answer refused in words ([docs/eval/p0.4.md](docs/eval/p0.4.md)), but that is 41 replies from one model version. A reply that mixes a partial answer with the token is refused, by design.
 - **This refusal is the main defence:** the cutoff stops only 4 of the 14 out-of-corpus questions, so the refusal stops the rest.
-- **P3.2's shorter prompt weakened it,** which is why it isn't shipped. It answered "what are the rules for transferring data outside the EU" in 3 runs of 5, from Art. 15(2)'s right to be told of the safeguards. That is faithful to its source, but not the rules asked about, which aren't in the corpus. The current prompt refused it every time.
+- **A first shorter prompt weakened it, so it wasn't shipped (P3.2).** It answered "what are the rules for transferring data outside the EU" in 3 runs of 5, from Art. 15(2)'s right to be told of the safeguards. That is faithful to its source, but not the rules asked about, which aren't in the corpus.
+- **Today's prompt (P3.2b) says it outright:** a source that only mentions the topic, or answers a different question about it, doesn't answer it. It refused every out-of-corpus question in every run.
+- **What that costs:** it also refuses one answerable paraphrase every time, "can they say no to deleting my stuff". A refusal is the safe failure; a confident wrong answer isn't.
 
 **Whole documents are sent to Gemini.** Each uploaded document goes to Google's Gemini API in full, once, at upload, so its obligations can be extracted, and the passages relevant to each question go with that question. The dashboard's upload form says so. Embeddings are computed on the server and never leave it.
 

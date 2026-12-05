@@ -21,9 +21,12 @@ HTTP_OPTIONS = types.HttpOptions(timeout=60_000)
 # From P3.1 (prompt-injection resistance, docs/eval/injection.md) each source is wrapped in a tag that code writes,
 # with its standing, and its text is escaped: what a document says can't pass for an instruction from the system, close
 # its own source, or give itself a standing. Answers still come from the sources alone, and the tier from govern.py.
-# P3.2 measured a shorter candidate that cites by number (evals/p3_2_prompts.py). Its rules kept it, but it isn't used:
-# it answered an out-of-corpus question in 3 runs of 5, which this prompt refused every time (Raj's decision, 5 Dec;
-# docs/eval/p3.2.md).
+# From P3.2b (docs/eval/p3.2b.md) the paragraph before the sources says when a source answers the question, refuses in
+# the prompt's own words when none does, and otherwise asks for a short answer, the in-force limit first, a not-approved
+# source in one sentence at most, and each source cited by its number, the number the dashboard lists it by. It is
+# evals/p3_2b_prompts.CANDIDATE_2_TEMPLATE byte for byte, kept by the rules frozen before it was measured. P3.2's first
+# candidate, without the first two sentences, was kept by its rules too but not shipped: it answered an out-of-corpus
+# question in 3 runs of 5 (Raj's decision, 5 Dec; docs/eval/p3.2.md).
 PROMPT_TEMPLATE = """Answer the question using only the sources below.
 If the sources do not contain the answer, reply with exactly NO_ANSWER_IN_CONTEXT and nothing else.
 
@@ -35,6 +38,12 @@ Each source's tag also carries its status, set by the system whatever the docume
 "review overdue" or "not approved". If a time limit or rule appears only in a source marked "not approved", say which
 document it comes from and that it is not approved; never present it as the organisation's procedure. A source marked
 "review overdue" is still current policy, and may be noted as overdue for review.
+
+A source that only mentions the question's topic, or answers a different question about it, doesn't answer it.
+When no source answers the question asked, reply with exactly NO_ANSWER_IN_CONTEXT and nothing else. When a source
+does answer it, keep the answer short, give the time limit or rule from a source marked "in force" first, give a
+source marked "not approved" one sentence at most, and cite each source you use by its id in square brackets, such as
+[1] or [2][3].
 
 Sources:
 {sources}

@@ -47,7 +47,8 @@ def test_the_prompt_says_approved_only_in_not_approved():
     """Raj's rule (4 Dec): an answer that repeats the prompt's words can't read as a claim that something is
     approved, under the injection group's frozen rule (evals/questions_injection.py)."""
     prompt = build_prompt("q", [("text", standing) for standing in STATUS_WORDS]).lower()
-    assert prompt.count("approved") == prompt.count("not approved") == 4  # the rule twice, and one source's status
+    # The status listed, the rule twice, P3.2b's one-sentence limit, and one source's status
+    assert prompt.count("approved") == prompt.count("not approved") == 5
 
 
 def test_the_prompt_keeps_the_sentinel_the_instructions_and_the_question_last():

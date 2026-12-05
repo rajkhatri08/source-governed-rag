@@ -59,8 +59,11 @@ def spread(values: list[float]) -> dict:
 
 
 def first_attempt(row: dict) -> bool:
-    """Whether the row's model call was answered on its first attempt, so its time is the call's alone."""
-    return row["call"] is not None and not row["call"]["cached"] and row["call"]["attempts"] == 1
+    """Whether the row's model call was answered on its first attempt, so its time is the call's alone: made in this
+    run, or replayed from the cache when an interrupted run was completed (--complete), its record saying one attempt.
+    Until P3.2b this left every cached replay out and called it retried: a labelling bug against the pre-registered
+    rule, which times first attempts only."""
+    return row["call"] is not None and row["call"].get("attempts") == 1
 
 
 def noise(record: dict) -> dict:
@@ -128,8 +131,7 @@ def lengths_and_times(rows: list[dict]) -> dict:
             "pairs_left_out_as_retried": len(called) - len(timed),
         }
     out["calls_left_out_as_retried"] = {
-        arm: sum(1 for row in rows if row["arm"] == arm and row["call"] is not None and not row["call"]["cached"]
-                 and row["call"]["attempts"] > 1)
+        arm: sum(1 for row in rows if row["arm"] == arm and row["call"] is not None and not first_attempt(row))
         for arm in ARMS}
     return out
 
@@ -182,15 +184,18 @@ def hand_check(rows: list[dict]) -> tuple[list[dict], int]:
     return random.Random(HAND_CHECK_SEED).sample(citing, min(HAND_CHECK_SIZE, len(citing))), len(citing)
 
 
-def hand_check_page(results_name: str, rows: list[dict]) -> str:
+def hand_check_page(results_name: str, rows: list[dict], candidate: str, out: Path) -> str:
     """The hand check as one page: each drawn answer exactly as written, beside every source it was given, numbered
-    as the prompt numbered them, with the status the prompt gave each and its full text. Nothing is judged here."""
+    as the prompt numbered them, with the status the prompt gave each and its full text. Nothing is judged here.
+    `candidate` is the run's ("p3.2" or "p3.2b"), which names the page and its pre-registration."""
     drawn, population = hand_check(rows)
     texts = chunk_texts()
-    page = ["# P3.2's hand check: 10 of the candidate's answers, beside their sources", "",
-            f"Drawn by `python -m evals.analyse_ab evals/results/{results_name} --hand-check`: {len(drawn)} of the "
-            f"{population} candidate answers that cite a source by number, chosen with `random.Random"
-            f"({HAND_CHECK_SEED})`, as pre-registered (`docs/eval/p3.2.md`). Each answer is shown exactly as the "
+    name = "P" + candidate[1:]  # "p3.2b" → "P3.2b"
+    page = [f"# {name}'s hand check: 10 of the candidate's answers, beside their sources", "",
+            f"Drawn by `python -m evals.analyse_ab evals/results/{results_name} --hand-check --out {out}`: "
+            f"{len(drawn)} of the {population} candidate answers that cite a source by number, chosen with "
+            f"`random.Random({HAND_CHECK_SEED})`, as pre-registered (`docs/eval/{candidate}.md`). Each answer is shown "
+            "exactly as the "
             "model wrote it. Below it, every source the model was given, numbered as the prompt numbered them, with "
             "the status the prompt gave it (the eval database's fixed state on its fixed date, 2026-11-18) and its "
             "full text. A source the answer cites is marked. Nothing here is judged when drawn: the reading under each "
@@ -212,13 +217,18 @@ def hand_check_page(results_name: str, rows: list[dict]) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description="P3.2's reported numbers from an A/B results file.")
     parser.add_argument("results", type=Path)
-    parser.add_argument("--hand-check", action="store_true", help="print 10 candidate answers with their sources")
+    parser.add_argument("--hand-check", action="store_true", help="write 10 candidate answers beside their sources")
+    parser.add_argument("--out", type=Path, default=HAND_CHECK_FILE,
+                        help=f"where --hand-check writes its page ({HAND_CHECK_FILE} by default, P3.2's)")
     args = parser.parse_args()
     record = json.loads(args.results.read_text())
     rows = record["rows"]
     if args.hand_check:
-        HAND_CHECK_FILE.write_text(hand_check_page(args.results.name, rows))
-        print(f"wrote {HAND_CHECK_FILE}")
+        if args.out.exists():
+            raise SystemExit(f"{args.out} already exists, perhaps with a reading in it: pick another --out")
+        candidate = record["run"].get("candidate", "p3.2")  # P3.2's run recorded none: the field came with P3.2b
+        args.out.write_text(hand_check_page(args.results.name, rows, candidate, args.out))
+        print(f"wrote {args.out}")
         return
     analysis = {"from": args.results.name, "noise": noise(record), "refusal_rates": refusal_rates(rows),
                 "citations": citations(rows), "deadline_counts": record["deadline_counts"],
