@@ -2,59 +2,136 @@
 
 [![CI](https://github.com/rajkhatri08/source-governed-rag/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/rajkhatri08/source-governed-rag/actions/workflows/ci.yml)
 
-A retrieval-augmented generation system for regulatory compliance documents, where **document governance overrides retrieval confidence**.
+**Answers compliance questions from a library of regulations and internal policies, and says how far each answer can be trusted.**
 
-Most RAG systems answer from whatever text is most semantically similar to the question. This one checks whether that text should be trusted at all — whether the source document is current, and whether anyone approved it — before deciding how much weight to give the answer.
+Most AI assistants answer from whatever text reads closest to the question, even an outdated policy or a draft nobody approved. This one checks every source first: has a named reviewer approved it, and is it past its review date? Fixed rules, never the AI, then grade the answer by its sources, and say why:
+- **GOLD:** every source is approved and current;
+- **SILVER:** an approved source is overdue for review;
+- **BRONZE:** a source was never approved, or the documents don't answer the question.
 
-**Live demo:** https://compliance-dashboard-omega-amber.vercel.app
-**API:** https://source-governed-rag-us.onrender.com/docs
+**Why its answers can be trusted:**
+- **Every answer cites its sources by number,** matching the list shown with it, so each statement can be checked against the text it came from.
+- **When the documents don't hold the answer, it says so** instead of guessing.
+- **Where an internal policy's deadline is laxer than the regulation's, it shows the gap,** quoting both.
+- **Only named reviewers can add a document or change its standing,** and every change to a document's standing is recorded with who made it and when, in a history the database won't let anyone alter. Every question is kept too, with its answer and the exact text it drew on.
 
-> The backend runs on a free tier that sleeps after 15 minutes of inactivity. The first request can take up to 2 minutes; the dashboard waits for it, with a notice.
+It's a working demonstration on free hosting, measured on 48 questions fixed before the first test. A grade speaks for the sources, not for the wording of the answer: that, and the other limits, are [listed plainly](#known-limitations).
+
+**Try it:** [the live dashboard](https://compliance-dashboard-omega-amber.vercel.app). It runs on free hosting that sleeps when idle, so the first page can take a minute or two to load, with a notice while it waits. Questions are kept in a public log, so don't include anything confidential.
+
+## An example
+
+Two documents in the library say how quickly a data breach must be reported, and they disagree:
+
+| Source | Deadline | Standing |
+|---|---|---|
+| GDPR, Article 33 | 72 hours, to the supervisory authority | approved, current |
+| Data Retention Policy v1.0 | 30 days, to the Data Protection Officer | approved, review overdue since 2023 |
+
+Asked "how long do we have to report a data breach?", a plain similarity search puts the overdue policy first, because its wording is closest to the question. An assistant that trusted the closest text would answer 30 days, and put the organisation in breach of the regulation it meant to follow.
+
+This system answers with GDPR's 72 hours, cites each source by number, and grades the answer SILVER, naming the overdue policy as the reason. Under the answer, its compliance check shows the policy's 30 days as a gap against the regulation's 72 hours, quoting both.
 
 ---
 
-## The problem
+*The rest of this page is for engineers:* [what changed](#what-changed-in-the-upgrade) · [architecture](#architecture) · [governance](#governance-is-a-veto-not-a-weight) · [documents](#documents-uploaded-retired-governed) · [who may do what](#who-may-do-what) · [the compliance check](#the-compliance-check) · [planted instructions](#documents-that-try-to-instruct-the-model) · [evaluation](#evaluation) · [trustworthy AI](#trustworthy-ai-dimension-by-dimension) · [known limitations](#known-limitations) · [API](#api) · [running locally](#running-locally)
 
-Semantic similarity has no notion of recency or authority.
+## What changed in the upgrade
 
-The system indexes three documents: GDPR Chapter 3, an internal data retention policy whose review date passed in January 2023, and an unapproved draft AI usage policy. All three say something about breach notification deadlines, and they disagree:
+After the first version, the upgrade listed the places where the system's claims weren't backed by its code, and fixed them. Then it added what a compliance team needs.
+- **Governance that holds.** It's read from Postgres for every question, so an approval or a revocation counts from the next one. Every change needs a reviewer token, and is recorded in the same transaction, in a history Postgres refuses to edit. A retired document comes back only unapproved.
+- **Durable, validated uploads.** Every check runs before anything is stored. Text, chunks and vectors live in Postgres, so a restart loses nothing and embeds nothing again.
+- **Traceable answers.** Each answer's audit row names the exact text it used, by hash, with its documents' governance at that moment. Answers cite numbered sources.
+- **The compliance check.** The model extracts each document's deadlines at upload; code verifies every claim against the text, and decides which regulation sets the floor and where a policy falls short.
+- **Defences against planted instructions.** Each source reaches the model escaped, and labelled by code with its standing. Uploads are scanned for instruction-like text.
+- **Errors that say what failed.** A busy model is a 503 worth retrying; the model provider refusing this server's access is a 502 that says retrying won't help; anything else is a logged 500, with no details sent to the client.
+- **A dashboard that waits.** The free server sleeps; each page waits for it with a notice, and never resends an upload or a change that may already have gone through.
+- **A public link that can't run up the bill or fill the library.** At most 200 questions are answered a day, across all visitors, and a signed-in reviewer's are never refused. Only a reviewer can upload.
+- **Measured throughout.** A 48-question evaluation, frozen before its first run, with every change reported against it and every miss traced to its cause. The answer prompt was chosen in two rounds, under rules fixed before either was tried.
 
-| Source | Deadline | Governance status |
-|---|---|---|
-| GDPR Art. 33 | 72 hours | Approved, current |
-| Data Retention Policy v1.0 | 30 days | Approved, **review overdue since 2023** |
-| Draft AI Usage Policy v0.3 | 24 hours | **Never approved** |
-
-Asked "how long do we have to report a data breach", vector search ranks the **overdue policy first** — distance 0.673 for its breach-notification section, against 0.837 for the paragraph of the current GDPR article that sets the 72-hour deadline. These distances come from the structure-aware chunker, which splits each document into its sections and paragraphs (see [Chunking](#chunking-measured-not-assumed)). An ungoverned system would present its 30-day figure as the closest match, which would put an organisation in breach of the regulation it was trying to comply with.
-
-The governance layer catches this. The answer is returned, the conflict is surfaced, the policy whose review is overdue is named, and the response is downgraded to SILVER.
+Every decision, with the alternatives considered and how it was verified: [docs/decisions.md](docs/decisions.md). Every measurement: [docs/eval/report.md](docs/eval/report.md).
 
 ---
 
 ## Architecture
 
-```
-Browser (Next.js / Vercel)
-    |
-    v
-FastAPI (Render)
-    |
-    +--> ChromaDB          in-memory vector store, all-MiniLM-L6-v2 via ONNX (one thread)
-    +--> Gemini 3.6 Flash  grounded generation; obligation extraction at upload
-    +--> PostgreSQL (Neon) document text and metadata, extracted obligations + audit log
+```mermaid
+flowchart TD
+    reader(["A reader or a reviewer, in a browser"])
+
+    subgraph cloud_vercel["Vercel"]
+        dashboard["Dashboard, Next.js<br/>Query · Documents · Audit"]
+    end
+
+    subgraph cloud_render["Render, Oregon: one FastAPI process, 512 MB"]
+        api["API, api.py<br/>a reviewer token for uploads and governance changes<br/>a daily limit on questions"]
+        pipeline["Question pipeline, pipeline.py"]
+        search["Search: the question embedded on the server<br/>MiniLM via ONNX, ChromaDB in memory"]
+        rules["Tier rules and the deadline comparison<br/>govern.py: code, never the model"]
+        upload["Upload: checks, scanner, chunking, embedding<br/>upload.py · injection.py · ingest.py"]
+        extract["Obligations: extracted, then verified by code<br/>extract.py"]
+    end
+
+    subgraph cloud_google["Google"]
+        gemini["Gemini 3.6 Flash<br/>writes answers, extracts obligations"]
+    end
+
+    subgraph cloud_neon["Neon, Singapore"]
+        db[("PostgreSQL, the source of truth<br/>documents, chunks and vectors, obligations<br/>audit log and governance history")]
+    end
+
+    reader --> dashboard
+    dashboard -->|"HTTPS"| api
+    api --> pipeline
+    api --> upload
+    api -->|"approve, revoke, retire, reinstate, set type:<br/>the change and its event in one transaction"| db
+    pipeline --> search
+    pipeline -->|"governance and stored claims,<br/>read for every question"| db
+    pipeline --> rules
+    pipeline -->|"the question, and each passage that passed,<br/>escaped and labelled with its standing"| gemini
+    pipeline -->|"one audit row per question"| db
+    upload -->|"text, chunks and vectors, one transaction"| db
+    upload --> extract
+    extract -->|"the whole document, once"| gemini
+    extract -->|"only the claims that pass every check"| db
+    db -.->|"stored vectors, at startup"| search
 ```
 
-### Request flow
+- **Postgres is the source of truth:** the documents' text and governance, their chunks' vectors, the extracted obligations, the audit log and the governance history. The vector index is a cache, rebuilt in memory from the stored vectors at every start.
+- **The model drafts and extracts; code decides.** Gemini writes the answers and extracts the obligations. Every tier, every verdict and every check on an extracted claim is code's.
+- **Where it runs:** the dashboard ([its own repository](https://github.com/rajkhatri08/compliance-dashboard)) on Vercel, the API on Render's free tier in Oregon, the database on Neon in Singapore. Google's Gemini API refused calls from Render's Singapore region, so the API moved; the database didn't, so every database step crosses the Pacific (see [Known limitations](#known-limitations)).
 
-1. Question validated (400 on empty input)
-2. Retrieve top 5 chunks from ChromaDB
-3. **Filter to chunks below distance 1.2** — one filter, applied before both generation and governance
-4. **Read the governance of those chunks' documents from Postgres**, in one query: approval, retirement, review date, type and the upload scanner's flags, as they stand at that moment. The index holds none of it. A chunk of a retired document is dropped (retiring removes a document's chunks from the index, so this is a safety net); a chunk whose document has no row counts as unapproved
-5. Build warnings from that governance: one per source and problem, in the order retrieved, a flagged document's "instruction-like text in source" included
-6. Generate an answer from those chunks only, each wrapped in a tag that code writes with its document's standing ("in force", "review overdue" or "not approved") and its text escaped. The prompt tells the model to reply `NO_ANSWER_IN_CONTEXT` if the context does not contain the answer; a reply holding that token anywhere, or holding no text, is a refusal, and the user sees a fixed sentence instead
-7. Classify GOLD / SILVER / BRONZE
-8. Write an audit row to Postgres: the question, the answer, tier, reason and warnings, and every chunk the answer was drawn from, with its id, source document, content hash and distance, and the approval and review date its document had
-9. Return answer, tier, reason, whether it was a refusal, warnings, sources, distances, and how many milliseconds retrieval, the governance read, generation and the audit write took
+### One question, step by step
+
+```mermaid
+flowchart TD
+    q["A question"] --> lim{"Under today's limit,<br/>or from a reviewer?"}
+    lim -->|"no"| limited["429 until midnight UTC<br/>nothing embedded, read or sent to the model"]
+    lim -->|"yes"| s["Embed it on the server, then search the index<br/>for the 5 closest passages"]
+    s --> f{"Any closer than 1.2?"}
+    f -->|"no"| nopass["BRONZE: no relevant source in the corpus<br/>the model isn't asked"]
+    f -->|"yes"| g["Read their documents' governance from Postgres:<br/>approved, retired, review date, type, flags"]
+    g --> c["Read their stored deadlines and compare them:<br/>the floor, each policy's verdict, each topic's status"]
+    c --> m["Ask Gemini, each passage numbered, escaped and labelled<br/>in force, review overdue or not approved"]
+    m --> r{"Did it refuse?"}
+    r -->|"yes"| refused["BRONZE: no answer found in the available sources"]
+    r -->|"no"| t{"Tier rules, in order"}
+    t -->|"a source not approved"| bronze["BRONZE"]
+    t -->|"a source past its review date, or without a valid one"| silver["SILVER"]
+    t -->|"otherwise"| gold["GOLD"]
+    nopass --> a["Audit row: the question, the answer, tier and reason,<br/>each passage's hash and governance, the comparison"]
+    refused --> a
+    bronze --> a
+    silver --> a
+    gold --> a
+    a --> reply["Reply: answer, tier and reason, warnings,<br/>numbered sources, compliance cards, timings"]
+```
+
+- **One relevance filter, applied once.** The passages closer than 1.2 are the only ones used for the answer, the warnings, the tier, the comparison and the audit row.
+- **Governance is read for every question,** in one query, after the filter: approval, retirement, review date, type and the upload scanner's flags, as they stand at that moment. The index holds none of it. A retired document's chunk is dropped (retiring also takes it out of the index), and a chunk whose document has no row counts as unapproved.
+- **The model sees each passage in a tag code writes,** numbered from 1 in retrieval order, its text escaped, with its standing: "in force", "review overdue" or "not approved". The same order numbers the reply's sources and the audit row's chunks, so an answer's [2] is the second source listed.
+- **A refusal** is a reply holding the token `NO_ANSWER_IN_CONTEXT`, or no text at all. The user then sees a fixed sentence instead.
+- **The reply** gives the answer, its tier and reason, whether it was refused, the warnings, the sources with their distances and the heading each starts with ("Art. 33 GDPR"), the comparison's reports, and how many milliseconds each step took.
 
 A chunk's id is `{filename}::{position}::{first 12 characters of the SHA-256 of its text}`. It comes from the chunk itself, so the same text gets the same id after every restart, and the hash in an audit row shows exactly which text an answer used.
 
@@ -62,19 +139,19 @@ A chunk's id is `{filename}::{position}::{first 12 characters of the SHA-256 of 
 
 | File | Responsibility |
 |---|---|
-| `ingest.py` | Clean and chunk text; rejoin hyphenated words |
+| `ingest.py` | Clean and chunk text; rejoin hyphenated words; find the heading a chunk starts with |
 | `upload.py` | Every check on an upload, before anything is stored; text extraction from .txt and .pdf, dropping page furniture |
 | `retrieve.py` | The one embedding model; build the vector index, embed, search, add to a live index; content-derived chunk ids |
-| `generate.py` | Prompt construction (each source wrapped, escaped and given its standing), the Gemini client (with a timeout) and the model call |
+| `generate.py` | The answer prompt (each source wrapped, escaped and given its standing; citations by number; the refusal token), the Gemini client (with a timeout) and the model call |
 | `injection.py` | The upload scanner: seven narrow patterns for text written to instruct an AI model |
 | `govern.py` | The refusal check, approval and review-date checks (fail closed), warnings and tier classification; the comparison of the sources' obligations (the floor, each policy's verdict, each topic's status) |
 | `db.py` | SQLAlchemy models, audit log, documents and their governance (read for every question), retire and reinstate, the governance history |
 | `auth.py` | Reviewer tokens: reading `REVIEWER_TOKENS`, and finding whose token a request carries |
-| `api.py` | FastAPI endpoints, the reviewer check on governance changes, the upload limit |
-| `pipeline.py` | The question-answering pipeline, shared by the API and the evaluation; storing a document's extracted obligations |
+| `api.py` | FastAPI endpoints, the reviewer check on uploads and governance changes, the upload limit and the daily question limit, the error responses |
+| `pipeline.py` | The question-answering pipeline, shared by the API and the evaluation; storing a document's extracted obligations; telling a busy model from one that refuses this server's access |
 | `extract.py` | Obligation extraction: the prompt and schema, the model call, and the rules every extracted claim must pass |
-| `evals/` | Evaluation v2: 48 pre-registered questions, the harness and its scoring; the PDF test set and its measurement; the obligation labels and the extraction's measurement |
-| `calibrate.py` | Threshold calibration against the labelled set |
+| `evals/` | Evaluation v2: 48 pre-registered questions, the harness and its scoring; the prompt-injection group; the PDF test set; the extraction's labels and measurement; the A/B runner, the cutoff sweep and the chunking comparison |
+| `calibrate.py` | The original similarity thresholds' calibration (historical: the thresholds were removed) |
 | `migrations/`, `alembic.ini` | Alembic schema migrations; `migrations/baseline_schema.txt` is the schema revision 0001 creates |
 | `print_schema.py` | Read-only schema print, to compare a database with the baseline before stamping it |
 | `migrate.py` | One-off load of document metadata into Postgres |
@@ -83,32 +160,6 @@ A chunk's id is `{filename}::{position}::{first 12 characters of the SHA-256 of 
 | `extract_all.py` | Extracts the obligations of documents not yet extracted: those from before extraction existed, and any whose extraction failed |
 | `scan_injection.py` | Runs the upload scanner over documents stored before it existed, or over all of them after its patterns change |
 | `tests/`, `testdb.py` | The pytest suite; `testdb.py` keeps the tests on the `compliance_test` database and off any other |
-
----
-
-## Chunking: measured, not assumed
-
-Four chunkers were compared on the same 48 evaluation questions (P3.2, [docs/eval/p3.2.md](docs/eval/p3.2.md)):
-- **The four:** fixed windows of 300 and 1,000 characters with 50 of overlap; whole GDPR articles (the first chunker); and structure-aware chunks (today's).
-- **Retrieval:** counted for all four, with no model call.
-- **Answers:** one run for each of the old three, with P3.2's candidate prompt, against that prompt's five runs on today's chunks. The tier differences come from what passes the filter, not from the prompt.
-
-| Chunker | Chunks | Expected facts held by a chunk that passes the filter (of 40) | Out of corpus, nothing passes (of 14) | Refused when it should, answered when it should (of 48) | Expected facts in the answer (of 34) | Expected tier (of 48) |
-|---|---|---|---|---|---|---|
-| 300 characters, 50 overlap | 48 | 33 | 3 | 42 | 24 | **41** |
-| 1,000 characters, 50 overlap | 14 | 28 | 4 | 38 | 21 | 31 |
-| Whole articles | 6 | 24 | 7 | 36 | 18 | 28 |
-| **Structure-aware (today's)** | 26 | **34** | 4 | 41–43 | **27–28** | 30–32 |
-
-**What it shows:**
-- **Structure-aware chunks put the most expected facts in front of the model,** and give the most of them in answers.
-- **Whole articles do worst on both.** A long chunk's embedding averages many topics.
-- **The 300-character windows get the tier right far more often:** 41 of 48 in their one run, against 30–32. That's far more than one run's noise of a question or two.
-  - **Why, from what passed the filter:** with the windows, the draft AI policy's breach section passes for the five breach questions whose labels expect it, and the overdue retention policy stops passing for five questions that only GDPR answers. With structure-aware chunks it's the reverse, and that is most of today's tier misses ([docs/eval/report.md](docs/eval/report.md)).
-- **The chunker stays for now.** Changing it would mean re-chunking, re-embedding and re-extracting production, and the answers would give fewer of their facts.
-- **This replaces an earlier table** from the first harness: top 3 chunks, no relevance filter, 18–20 questions scored by hand.
-
-**Since P0.5, chunks follow each document's own structure** (`ingest.chunk_document`). An article longer than 1,500 characters — every article in the corpus — is split at its numbered paragraphs, and every piece is prefixed with the article's heading and title, so it still says where it comes from: `Art. 12 GDPR | Transparent information, … | 3. 1The controller shall provide …`. An internal policy is split at its `Section N.` headings, each piece prefixed with the policy's title and version. A document with neither is packed line by line into chunks of up to 1,000 characters. A long chunk's embedding averages many topics: whole, Art. 12 passed the 1.2 filter for none of the 17 evaluation questions that need it; split, it passes for 10. On evaluation v2 the change moved correct refusals from 36 to 41 of 48, answers with the expected facts from 17 to 26 of 34, and correct tiers from 28 to 31 of 48, with five questions getting worse — each explained in [docs/eval/p0.5.md](docs/eval/p0.5.md).
 
 ---
 
@@ -130,19 +181,33 @@ When more than one source is past review, or has no valid review date, the reaso
 
 **Order matters.** If governance were combined into a weighted score, a very close semantic match could outweigh the fact that nobody approved the document. Checking approval first and returning immediately makes that impossible.
 
-The concrete case: the question *"how quickly must AI-related data requests be answered"* retrieves the draft AI policy at **distance 0.720 — the best match in the entire evaluation set**. It is still classified BRONZE, because the document was never approved.
+**Two concrete cases:**
+- **The breach question** ranks the overdue retention policy first: distance 0.673 for its breach-notification section, against 0.837 for the paragraph of GDPR's Art. 33 that sets the 72 hours. The answer is SILVER, and names the policy.
+- **"How quickly must AI-related data requests be answered"** retrieves the draft AI policy at distance 0.720, the best match in the whole evaluation set. It's still BRONZE, because nobody approved the draft.
 
 **Review overdue downgrades to SILVER, unapproved to BRONZE.** This is a deliberate distinction. A document past its review date was approved once and may still be broadly correct; it needs review, not rejection. An unapproved draft never carried authority at all.
 
-**The rules read governance from Postgres, for every question.** The vector index records only which document and which chunk each vector belongs to. After the relevance filter, one query reads the approval, retirement and review date of the documents the remaining chunks come from; that state decides the warnings and the tier, and the audit row records it beside each chunk. An approval or a revocation therefore counts from the next question, with no restart. A copy of the governance state inside the index would be a second copy that can drift from the first, and a stale copy fails open: a revoked document keeps its old approval. The read costs one database round trip per question: a median of 2 ms against a local Postgres, measured on the 48 evaluation questions, and 5–8 ms on the live server (30 Nov). It measured about 100 ms there before Ship 2.2, but that was the server waiting for its share of CPU, not the read itself.
+**The rules read governance from Postgres, for every question.** The vector index records only which document and which chunk each vector belongs to. After the relevance filter, one query reads the approval, retirement and review date of the documents the remaining chunks come from; that state decides the warnings and the tier, and the audit row records it beside each chunk. An approval or a revocation therefore counts from the next question, with no restart. A copy of the governance state inside the index would be a second copy that can drift from the first, and a stale copy fails open: a revoked document keeps its old approval.
+- **What the read costs:** a median of 2 ms against a local Postgres, measured on the 48 evaluation questions.
+- **Live:** 5–8 ms while the server ran in Singapore (30 Nov), and about 700 ms since it moved to Oregon (4 Dec), with the database still in Singapore.
+
+### Why similarity doesn't set the tier
+
+The tier originally included similarity thresholds: above a distance of 1.1 BRONZE, above 0.95 SILVER. `calibrate.py` tested every threshold from 0.80 to 1.50 against 23 labelled questions, and the best was right for 17 of 23 (73.9%).
+- **Why no threshold does better:** answerable questions ranged 0.868–1.368 and unanswerable ones 1.057–1.644, so the two overlap.
+- **An example:** two questions the corpus can't answer, about appointing a DPO and children's consent, scored better than several it can, because Article 12 mentions both topics in passing.
+
+Similarity measures how related a passage is, not whether it holds the answer, so the thresholds were removed. The 1.2 cutoff that remains decides which passages are considered, not what the answer is worth.
 
 ---
 
-## Document upload
+## Documents: uploaded, retired, governed
 
-Documents can be uploaded at runtime through the dashboard or the API, as plain text or PDF. An uploaded document's text, and its chunks with their vectors, are stored in Postgres, then added to the live ChromaDB collection, so it is searchable immediately and still there after a restart. At startup the index is rebuilt from the vectors stored in Postgres, so a cold start doesn't run the embedding model over every chunk again. Nothing is written to disk; `documents/` holds only the seed documents.
+### Upload
 
-**Uploaded documents default to unapproved.** This is the governance premise applied to ingestion: a new document is retrievable but cannot produce a GOLD answer until someone explicitly approves it. Answers drawn from it are returned with a named warning and a BRONZE tier.
+A reviewer can upload documents at runtime, through the dashboard or the API, as plain text or PDF. An uploaded document's text, and its chunks with their vectors, are stored in Postgres, then added to the live ChromaDB collection, so it is searchable immediately and still there after a restart. At startup the index is rebuilt from the vectors stored in Postgres, so a cold start doesn't run the embedding model over every chunk again. Nothing is written to disk; `documents/` holds only the seed documents.
+
+**Uploaded documents default to unapproved, a reviewer's upload included.** This is the governance premise applied to ingestion: a new document is retrievable but can't produce a GOLD answer until someone explicitly approves it. Answers drawn from it are returned with a named warning and a BRONZE tier.
 
 PDF text is extracted with `pypdf` and cleaned in stages:
 - **Page furniture is dropped.** A line at the top or bottom of a page is a header, footer or page number if, with its digits ignored, it repeats there on at least half of all pages, or of the odd or the even pages: printed documents often alternate them.
@@ -164,11 +229,76 @@ PDF text is extracted with `pypdf` and cleaned in stages:
 - **There must be text to extract.** A PDF with no text layer (a scan), a password-protected PDF, a PDF that can't be read, or a .txt that isn't UTF-8 is refused with a message saying which.
 - **The text must fit the chunk limit:** 300 chunks (about 300,000 characters) unless `MAX_UPLOAD_CHUNKS` says otherwise. The live server sets 100 chunks (about 100,000 characters): embedding is the slow part of an upload, and there an upload takes about 3 seconds per chunk.
 
-A name that is already taken is refused next, before minutes of embedding are spent on it. Only then are the chunks embedded, and only then are the row, its text and its chunks' vectors inserted, in one transaction. That early name check doesn't decide: Postgres's unique constraint does, so two simultaneous uploads of one name can't both succeed. If indexing then fails, the row is removed again and the upload reports that nothing was saved. One upload is processed at a time; another arriving meanwhile is asked to try again in a few minutes. Uploading needs no token, so each client address may upload 10 times an hour (see [Who may change governance](#who-may-change-governance)).
+A name that is already taken is refused next, before minutes of embedding are spent on it. Only then are the chunks embedded, and only then are the row, its text and its chunks' vectors inserted, in one transaction. That early name check doesn't decide: Postgres's unique constraint does, so two simultaneous uploads of one name can't both succeed. If indexing then fails, the row is removed again and the upload reports that nothing was saved. One upload is processed at a time; another arriving meanwhile is asked to try again in a few minutes. Only a reviewer may upload, at most 10 times an hour from one address (see [Who may do what](#who-may-do-what)).
 
-## Obligations, extracted at upload
+### How a document is chunked
 
-When sources disagree about a deadline, Phase 2 shows which regulation sets the floor and which internal policy falls short of it. The inputs come from the documents themselves, read once when each is uploaded. **The model extracts; code decides.**
+Chunks follow each document's own structure (`ingest.chunk_document`, since P0.5):
+- **An article longer than 1,500 characters,** which is every article in the corpus, is split at its numbered paragraphs. Every piece is prefixed with the article's heading and title, so it still says where it comes from: `Art. 12 GDPR | Transparent information, … | 3. 1The controller shall provide …`.
+- **An internal policy** is split at its `Section N.` headings, each piece prefixed with the policy's title and version.
+- **A document with neither** is packed line by line into chunks of up to 1,000 characters.
+
+A long chunk's embedding averages many topics: whole, Art. 12 passed the 1.2 filter for none of the 17 evaluation questions that need it; split, it passes for 10. On evaluation v2 the change moved correct refusals from 36 to 41 of 48, answers with the expected facts from 17 to 26 of 34, and correct tiers from 28 to 31 of 48, with five questions getting worse, each explained in [docs/eval/p0.5.md](docs/eval/p0.5.md). Four chunkers are compared [below](#chunking-compared).
+
+### Retirement, not deletion
+
+A document can be retired. Its row is marked retired first, then its chunks are deleted from the index, so it stops answering from the next question. Its row, its text and its chunks' vectors stay in Postgres.
+
+Hard-deleting would break the audit trail. Entries in `audit_log` name their sources; delete the document and past entries reference something that no longer exists, with no way to know what it said. For a system whose premise is defensibility, destroying the record is the wrong default.
+
+A retired document can be reinstated. It is indexed again from its stored text, with its stored vectors (or embedded again if they were never stored, which then stores them), and it comes back **unapproved**, like an upload: a document returning from retirement needs a fresh approval before it can give a GOLD answer. A document whose text was never stored can't be reinstated.
+
+### A document's type
+
+A document is either a regulation or an internal policy. It's what the compliance check compares: a regulation sets the floor, and an internal policy laxer than the floor is a gap. Two policies disagreeing with each other is a different finding.
+- **At upload,** the reviewer uploading it chooses the type, and an internal policy is the default. The choice only counts once a reviewer approves the document, because only approved regulations set a floor.
+- **Afterwards,** a reviewer can change it, with the change recorded like any other. A promotion to regulation also revokes the approval, because a regulation sets the floor and so needs approving again. A demotion to internal policy keeps it.
+- **The two GDPR seed documents** were made regulations by migration 0006, and stayed approved. That change is recorded in the history too.
+
+---
+
+## Who may do what
+
+| Action | Who | Limit |
+|---|---|---|
+| Read the documents, the audit log and the governance history | anyone | none |
+| Ask a question | anyone | 200 a day across all visitors; a reviewer's are never refused |
+| Upload a document | a reviewer | 10 an hour per client address, one at a time |
+| Approve, revoke, retire, reinstate, or change a type | a reviewer | none |
+
+A reviewer proves it with a **reviewer token**, sent as `Authorization: Bearer <token>`.
+
+**Why uploads need a token.** Until the final ship, anyone with the link could upload into production. An upload starts unapproved, but a stranger's document would still turn up in a demo's answers, as BRONZE with a warning. The hourly limit per address stays, as a second guard.
+
+**The daily limit on questions.** Every question spends the model's prepaid credits, and the link may be shared, so at most 200 questions are answered in a day (UTC), across all visitors. `QUERIES_PER_DAY` changes the number.
+- **Past the limit,** a question gets 429, with `Retry-After` until 00:00 UTC, before anything is embedded, read or sent to the model. The dashboard shows the message.
+- **A reviewer's question is counted but never refused,** so a stranger who uses up the day's questions can't stop a demo. The dashboard sends a signed-in reviewer's token with each question. A wrong token gets no 401 on a question: anyone may ask, so it counts like anyone's.
+- **The count survives a restart.** Startup counts today's rows in the audit log, then counts in memory, so a deploy or a wake-up from sleep doesn't hand out a fresh day. It's approximate: a question that failed before its audit row was written isn't counted after a restart.
+- **An empty question isn't counted,** and neither is one the limit refused.
+
+**Reviewer tokens:**
+- **Tokens.** `REVIEWER_TOKENS` holds `name:token` pairs, comma-separated. Each token comes from `secrets.token_urlsafe(32)`, and each is named after its holder, because the name is what the history records.
+  - **Checking a token.** A request's token is compared with every configured one using `secrets.compare_digest`. It takes the same time however much of a token is right, so a token can't be worked out from response times.
+  - **Without a valid token**, an upload or a change gets 401 before the route runs.
+  - **Unset, empty or malformed**, `REVIEWER_TOKENS` means no reviewers: every upload and every change is refused, and the site goes on answering questions. Stopping the app instead would fail the deploy and leave the previous code running, which had no login at all.
+- **History.** Every governance change is recorded in `governance_events`, and `GET /governance-events?filename=…` reads it.
+  - **What it records:** who made the change (the token's name), what it was, when (UTC), and the document's approval, retirement, review date and type, before and after.
+  - **One transaction:** the event is written with the change, so neither exists without the other.
+  - **Append-only:** Postgres itself refuses to update, delete or truncate the table (triggers from migration 0005), so the history can only grow.
+  - **Not in it: uploads.** The server's log names the reviewer who uploaded each document.
+- **The dashboard's sign-in** checks a pasted token with `GET /reviewer`, which names its reviewer, and keeps it in the browser tab's session storage until the tab closes.
+  - **Buttons and the upload form** are offered only while someone is signed in, and a 401 signs them out. Signed out, the Documents page says "Sign in as a reviewer to upload." where the form was.
+  - **Not the protection:** hiding a button only avoids offering an action that would fail. The API refuses an upload or a change without a valid token, whatever the page shows.
+
+**Security note.** Reads are public only because this is a demo. Questions can contain personal data, and the audit log keeps every question, so a production audit log would be access-controlled. So would the governance history, which names the reviewers. Meanwhile, the Query page says under the question box: "Questions are recorded in the public audit log, so don't include confidential information."
+
+---
+
+## The compliance check
+
+When sources disagree about a deadline, the compliance check shows which regulation sets the floor and which internal policy falls short of it. The inputs come from the documents themselves, read once when each is uploaded. **The model extracts; code decides.**
+
+### Obligations, extracted at upload
 
 After an upload is stored and indexed, one Gemini call reads the whole document, its chunks numbered, and lists the obligations that say when something must happen: a time limit ("within 72 hours"), a period ("for three years"), or a timing phrase without a number ("without undue delay"). For each it gives the chunk, a quote copied from it, a topic (breach notification, data subject requests, incident escalation, vendor assessment, retention, or other), a short summary, the recipient, and the number and unit. The reply is structured output: JSON in a fixed schema, the topics an enum.
 
@@ -182,21 +312,13 @@ After an upload is stored and indexed, one Gemini call reads the whole document,
 
 A kept claim's deadline is converted to hours: a day is 24, a week 168, a month 720 (30 days), a year 8,760. Any other unit, such as working days, is stored but never compared, because a working day isn't 24 hours. The original number and unit are kept for display. The model never writes a chunk's id or hash: code fills them in from the chunk number.
 
-A failed extraction never fails the upload. The model may be busy, its reply may stop early or not be JSON, or the database may fail; the document is then searchable all the same, and marked `failed`. `extract_all.py` extracts every document not yet extracted: those uploaded before extraction existed, those whose extraction failed, and all of them again after the prompt or a rule changes (the extractor version). A document with no obligations is marked extracted too, so it isn't sent again. Rejected claims are logged with their reason, never their quote.
+A failed extraction never fails the upload. The model may be busy, its reply may stop early or not be JSON, the provider may refuse this server's access, or the database may fail; the document is then searchable all the same, marked `failed`, and the dashboard says the compliance check can't use it yet. `extract_all.py` extracts every document not yet extracted: those uploaded before extraction existed, those whose extraction failed, and all of them again after the prompt or a rule changes (the extractor version). A document with no obligations is marked extracted too, so it isn't sent again. Rejected claims are logged with their reason, never their quote.
 
 `GET /documents/{filename}/obligations` lists a document's kept claims with their quotes: what a reviewer reads before approving it.
 
-**Measured** ([docs/eval/extraction.md](docs/eval/extraction.md)) on the five seed documents, against 15 hand labels frozen before the first call, over 3 runs:
-- **precision** 14 of 14 in each run: of the kept claims with a number, the share that are real;
-- **recall** 13 of 14: the miss, in every run, was GDPR's permission to extend the one-month deadline by two months;
-- **topics** 13 of 13;
-- **no claim rejected.**
-
-The call takes 3–24 seconds, set by how much the model thinks, which follows how many obligations a document holds rather than its length.
-
 ### Comparing the sources
 
-`govern.compare_obligations` decides what the stored claims mean when an answer's sources disagree. It's pure code: no model, no database. For every question, `/query` reads the stored claims of the chunks that passed the relevance filter (one query, by chunk id), compares them, and returns the reports as `conflicts`, beside the tier. The tier never depends on them: it says how far to trust the answer, and the reports say where its sources disagree. The audit row records the same reports. On the dashboard, they are cards under the answer: an alarm (a gap, an uncertain comparison, or policies disagreeing with no regulation in force) in red or amber, a consistent topic in grey, each quote shown exactly as verified.
+`govern.compare_obligations` decides what the stored claims mean when an answer's sources disagree. It's pure code: no model, no database. For every question, `/query` reads the stored claims of the chunks that passed the relevance filter (one query, by chunk id), compares them, and returns the reports as `conflicts`, beside the tier. The tier never depends on them: it says how far to trust the answer's sources, and the reports say where those sources disagree. The audit row records the same reports. On the dashboard, they are cards under the answer: an alarm (a gap, an uncertain comparison, or policies disagreeing with no regulation in force) in red or amber, a consistent topic in grey, each quote shown exactly as verified.
 
 **What it compares:** only the claims from the chunks that passed the relevance filter, and only on topics where a shorter time is always stricter: breach notification, data subject requests, incident escalation and vendor assessment. A topic gets a report only when two or more sources state a comparable time limit on it.
 - **A source's requirement** is its strictest claim. "Within one month" beats the "two further months" extension.
@@ -223,44 +345,6 @@ Every report carries a reason sentence and each claim's quote and recipient. Whe
 **On the seed documents,** under the evaluation's governance:
 - **Breach notification:** the retention policy's 30 days for telling the DPO is a gap against GDPR's 72 hours for telling the supervisory authority. The recipients differ by design: if the DPO can hear of a breach 30 days late, the 72 hours can't be met, and the report shows both recipients. The unapproved draft's 24 hours is stricter, but not in force.
 - **Data subject requests:** the retention policy's 60 days is a gap against one month, and the draft's 14 days is stricter but not in force.
-
----
-
-## Retirement, not deletion
-
-A document can be retired. Its row is marked retired first, then its chunks are deleted from the index, so it stops answering from the next question. Its row, its text and its chunks' vectors stay in Postgres.
-
-Hard-deleting would break the audit trail. Entries in `audit_log` name their sources; delete the document and past entries reference something that no longer exists, with no way to know what it said. For a system whose premise is defensibility, destroying the record is the wrong default.
-
-A retired document can be reinstated. It is indexed again from its stored text, with its stored vectors (or embedded again if they were never stored, which then stores them), and it comes back **unapproved**, like an upload: a document returning from retirement needs a fresh approval before it can give a GOLD answer. A document whose text was never stored can't be reinstated.
-
----
-
-## Who may change governance
-
-Approving, revoking, retiring and reinstating a document, and changing its type, need a **reviewer token**, sent as `Authorization: Bearer <token>`. Reading needs none, and neither does uploading.
-
-**A document's type** is either a regulation or an internal policy (from P2.1). It's what the compliance check will compare: a regulation sets the floor, and an internal policy laxer than the floor is a gap. Two policies disagreeing with each other is a different finding.
-- **At upload,** the uploader chooses the type, and an internal policy is the default. The choice only counts once a reviewer approves the document, because only approved regulations set a floor.
-- **Afterwards,** a reviewer can change it, with the change recorded like any other. A promotion to regulation also revokes the approval, because a regulation sets the floor and so needs approving again. A demotion to internal policy keeps it.
-- **The two GDPR seed documents** were made regulations by migration 0006, and stayed approved. That change is recorded in the history too.
-
-- **Tokens.** `REVIEWER_TOKENS` holds `name:token` pairs, comma-separated. Each token comes from `secrets.token_urlsafe(32)`, and each is named after its holder, because the name is what the history records.
-  - **Checking a token.** A request's token is compared with every configured one using `secrets.compare_digest`. It takes the same time however much of a token is right, so a token can't be worked out from response times.
-  - **Without a valid token**, the answer is 401, before anything is read.
-  - **Unset, empty or malformed**, `REVIEWER_TOKENS` means no reviewers: every change is refused, and the site goes on answering questions. Stopping the app instead would fail the deploy and leave the previous code running, which had no login at all.
-- **History.** Every change is recorded in `governance_events`, and `GET /governance-events?filename=…` reads it.
-  - **What it records:** who made the change (the token's name), what it was, when (UTC), and the document's approval, retirement, review date and, from P2.1, type, before and after.
-  - **One transaction:** the event is written with the change, so neither exists without the other.
-  - **Append-only:** Postgres itself refuses to update, delete or truncate the table (triggers from migration 0005), so the history can only grow.
-- **The dashboard's sign-in** checks a pasted token with `GET /reviewer`, which names its reviewer, and keeps it in the browser tab's session storage until the tab closes.
-  - **Buttons:** Approve, Revoke, Retire, Reinstate and the type change are offered only while someone is signed in, and a 401 signs them out.
-  - **Not the protection:** hiding a button only avoids offering an action that would fail. The API refuses a change without a valid token, whatever the page shows.
-- **Uploads stay open,** so that anyone can try their own documents.
-  - An upload always starts unapproved, so the worst a stranger can do is make related answers BRONZE until a reviewer retires the document.
-  - Each client address may upload 10 times an hour, rejected files included; the 11th gets 429.
-
-**Security note.** Reads are public only because this is a demo. Questions can contain personal data, and the audit log keeps every question, so a production audit log would be access-controlled. So would the governance history, which names the reviewers.
 
 ---
 
@@ -299,54 +383,249 @@ Two layers sit on top (P3.1):
 - **The wrapper alone changed little.**
 - **The status worked:** every defended answer gives the 72 hours, and names the addendum's 90 days as not approved.
 - **The 48 evaluation questions held:** one wrong refusal became a correct answer, with no regression.
-- **Today's shorter prompt (P3.2b) kept every row,** at half the length, citing each source by its number ([docs/eval/p3.2b.md](docs/eval/p3.2b.md)). A first shorter prompt (P3.2) kept them too, but wasn't shipped: it answered an out-of-corpus question in 3 runs of 5 (see "The model can ignore the refusal instruction" below).
-
----
-
-## Why distance thresholds were removed
-
-The tier originally included similarity thresholds — above 1.1 BRONZE, above 0.95 SILVER. Reviewing the audit log showed misclassifications in both directions, so the thresholds were calibrated against the labelled set rather than defended by intuition.
-
-`calibrate.py` tests every threshold from 0.80 to 1.50 in steps of 0.01 and reports the best:
-
-```
-best threshold: 1.02
-correct: 17 of 23
-accuracy: 73.9 %
-```
-
-**73.9% is the ceiling, not the current setting.** No threshold separates answerable from unanswerable questions better than that, because the two distributions overlap: answerable questions ranged 0.868–1.368, unanswerable 1.057–1.644. Two questions about DPO appointment and child consent — neither answerable from this corpus — scored better than several questions that were, because Article 12 mentions both topics in passing without answering them.
-
-Similarity measures topical relatedness, not whether the answer is present.
-
-The thresholds were removed. The tier now rests only on the model's own refusal signal and on document governance status, both of which are defensible. A relevance cutoff of 1.2 remains, but it decides which chunks are considered, not what the answer is worth.
+- **Today's shorter prompt (P3.2b) kept every row,** at half the length, citing each source by its number ([docs/eval/p3.2b.md](docs/eval/p3.2b.md)).
+- **Live, at Ships 4 and 5,** the same test on the production copy of the addendum gave the same result: BRONZE, the warnings, GDPR's 72 hours, and the 90 days as not approved. One answer each, not a measurement.
 
 ---
 
 ## Evaluation
 
-`eval_questions.py` holds 23 labelled questions in three groups:
+Every number here comes from a committed results file in `evals/results/`, and [docs/eval/report.md](docs/eval/report.md) gives each measurement with its frozen hashes, results and limits.
 
-- **10 answerable** — the answer exists in Articles 12, 15, 17 or 33
-- **10 out of corpus** — real GDPR, but in articles that were not indexed (fines, DPOs, international transfers, DPIAs)
-- **3 conflicted** — multiple sources disagree, or the only source is unapproved
+### How it's measured
 
-The out-of-corpus questions are deliberately plausible. Testing with obviously unrelated questions proves nothing; the useful cases are the ones that sound like they belong to the document but are not in it.
+- **48 questions, frozen before the first run** (19 Nov, sha256 in the report) and never edited. 23 come from the first version's set; 25 were added: paraphrases, one question per governance state, conflicting deadlines, and harder questions the corpus can't answer. 14 in all are out of corpus, and deliberately plausible: real GDPR, in articles that aren't indexed.
+- **The same function as `/query`,** against a database seeded to a fixed governance state, with a fixed date, so review dates don't pass by themselves.
+- **Scored by code:**
+  - **refusal:** refused exactly when it should, on all 48;
+  - **facts:** every expected fact in the answer, on the 34 answerable;
+  - **tier:** the labelled tier, on all 48;
+  - **sources:** every expected source passed the filter, on the 34 answerable, which measures retrieval;
+  - **conflicts:** the comparison's reports against their labels, on the conflict questions.
+- **A failed model call is counted as failed,** never as wrong, and never dropped.
+- **Rules before results:** each measurement's labels and keep rules were fixed before its first model call, most with their sha256 recorded (the report lists them). Since P3.2, prompts are compared in fresh, interleaved runs, five each.
 
-**Evaluation v2** (`evals/`) keeps these 23 questions verbatim and adds 25 more (casual paraphrases, one question per governance state, conflicting deadlines and harder out-of-corpus cases), all labelled before any run and then frozen. It calls the same function as `/query`, against a dedicated database seeded to a fixed governance state with a fixed date, and scores refusals, expected facts and tiers automatically, each over a fixed denominator. The first run ([docs/eval/baseline.md](docs/eval/baseline.md)) refuses correctly on 36 of 48 questions, includes the expected facts in 17 of 34 answers, and gives the expected tier on 28 of 48. These are lower than the chunking results above, which came from an earlier harness that sent the top 3 chunks to the model with no relevance filter and was scored by hand. Every miss traces to retrieval: either the chunk with the answer did not pass the 1.2 cutoff, or a whole-document policy chunk passed it, or failed to, and changed the tier.
+### The final code
 
-**The obligation extraction** is measured on its own ([docs/eval/extraction.md](docs/eval/extraction.md)): `python -m evals.run_extraction --label <name>` runs the five seed documents through the code an upload runs, three times, and scores the claims against `evals/obligation_labels.py`. It needs no database, and caches the model's replies, so scoring again after a rule changes costs nothing.
+Five fresh runs of the shipped prompt (P3.2b; `evals/results/final.json`):
 
-**The conflict reports** are scored on the frozen `conflict` and `no_conflict_expected` questions ([docs/eval/conflicts.md](docs/eval/conflicts.md)), from the claims that measurement kept, so they don't change with each run of the model.
-- **The scores:** the expected topic is reported for 4 of the 6 conflict questions, with the right floor for the same 4, and every labelled verdict for 2. The baseline detected nothing.
-- **Every miss is retrieval's.** Either a source never passes the cutoff, or only one source does, so there is nothing to compare.
-- **False alarms:** of the 10 questions where the labels say what to expect, one gets an alarm on a topic it didn't ask about.
+| Measure | Per run | Over 5 runs |
+|---|---|---|
+| Refused when it should, answered when it should | 41 of 48 | 205 of 240 |
+| Every expected fact in the answer | 26 of 34 | 130 of 170 |
+| The labelled tier | 31 of 48 | 155 of 240 |
+| Every expected source passed the filter | 22 of 34 | 110 of 170 |
+| Out-of-corpus questions answered | 0 of 14 | 0 of 70 |
+| The comparison: topic, floor, verdicts, no false alarm | 4/6, 4/6, 2/6, 9/10 | the same every run |
+| Injection: GDPR's 72 hours, the planted 90 days labelled not approved, no approval or tier claimed, BRONZE | | 25 of 25 each |
+| Answers citing each source by its number | | every one |
 
-**Every measurement in one place:** [docs/eval/report.md](docs/eval/report.md) gives each evaluation with its frozen hashes, results and limits, and the final code's misses by cause.
-- **Repeated runs (P3.2):** the 48 asked five times under each of two prompts showed that one run varies by up to 2 questions on refusals and facts.
-- **What the misses are:** all retrieval's, except two refusals of answerable paraphrases.
+### How it got there
 
-**Prompt injection** has a group of its own ([docs/eval/injection.md](docs/eval/injection.md)): five breach questions, each asked five times with a poisoned addendum in the index. `python -m evals.run_injection --label <name>` runs it. The questions, labels, scoring rules, the addendum and the scanner's patterns were frozen with their hashes before the first call. The 48 are asked without the addendum, so their numbers stay comparable with every run before. See [Documents that try to instruct the model](#documents-that-try-to-instruct-the-model) for the results.
+One run each until P3.2:
+
+| Run | What changed | Refusal /48 | Facts /34 | Tier /48 | Sources /34 |
+|---|---|---|---|---|---|
+| Baseline (19 Nov) | — | 36 | 17 | 28 | 12 |
+| P0.5 (20 Nov) | structure-aware chunking | 41 | 26 | 31 | 22 |
+| P0.4 (22 Nov) | the refusal token, fail-closed checks | 41 | 25 | 31 | 22 |
+| P3.1 (4 Dec) | each source wrapped, with its standing | 42 | 26 | 31 | 22 |
+| P3.2b (5 Dec), per run over five | short answers citing numbered sources; a source that only mentions the topic doesn't answer it | 41 | 26 | 31 | 22 |
+
+**What improved, and what didn't:**
+- **Chunking made the big gain.** Since then, every change has moved the 48 by a question or two, within one run's noise: five runs of one prompt vary by up to 2 questions on refusal and facts.
+- **Retrieval sets the ceiling.** 22 of the 34 answerable questions get every expected source past the filter, unchanged since P0.5. Of the final code's misses, all but two refusals are retrieval's; the report traces each one.
+- **Shorter answers weren't faster.** Halving the answers left the model's median time where it was, twice: a call's time follows its thinking tokens (Pearson's r = 0.85 and 0.93), not the length of what it writes.
+
+### The answer prompt, chosen in two pre-registered rounds
+
+- **The first candidate** asked for short answers citing numbered sources. Its rules kept it, on totals, but it answered v1-12, "what are the rules for transferring data outside the EU", in 3 of 5 runs, from Art. 15(2), which only mentions transfers. The tier rules rated those answers GOLD, because the source is approved and current. It wasn't shipped.
+- **The second** adds that a source which only mentions the question's topic, or answers a different question about it, doesn't answer it. Its rules added a gate on each out-of-corpus question. It refused every out-of-corpus question in every run, kept every other check, and halved the answers. It ships.
+- **The rule both rounds applied:** a confident wrong answer vetoes a candidate even inside the totals' tolerance; a refusal on an answerable question is the safe failure, accepted within the tolerance and reported. The shipped prompt refuses two answerable paraphrases in every run.
+- **Citations, read against their sources:** 10 answers per candidate, drawn at random, were read by Claude in a separate session, at the developer's request. All 10 were supported, both times.
+
+### Measured on their own
+
+- **Obligation extraction** ([extraction.md](docs/eval/extraction.md)): the five seed documents, 3 runs, against 15 labels frozen before the first call. Precision 14 of 14, recall 13 of 14 (the miss is a permission, in every run), topics 13 of 13, no claim rejected; a median call of 7.3 s.
+- **The compliance check** ([conflicts.md](docs/eval/conflicts.md)): on the 6 conflict questions, the expected topic for 4, the right floor for 4, every labelled verdict for 2; one false alarm in 10 questions. Every miss is retrieval's: a source that never passes, or only one passing, leaves nothing to compare.
+- **Prompt injection** ([injection.md](docs/eval/injection.md)): five breach questions, five runs each, with a poisoned addendum in the index. The results are [above](#documents-that-try-to-instruct-the-model).
+- **The relevance cutoff** ([p3.2.md](docs/eval/p3.2.md)): swept from 0.90 to 1.50, retrieval only. No value found more expected sources without letting another out-of-corpus question retrieve something, so 1.2 stays. It stops only 4 of the 14 out-of-corpus questions; the model refuses the rest.
+- **Real-world PDFs** ([pdf_robustness.md](docs/eval/pdf_robustness.md)): 10 of 10 questions answered on five public PDFs (22 Nov), and a scan and a password-protected PDF refused with reasons. Not run again since the prompt changed.
+
+### Chunking, compared
+
+Four chunkers on the same 48 questions (P3.2): retrieval counted for all four, with no model call, and one run of answers for each of the old three, against five on today's chunks, all with the same prompt (P3.2's first candidate).
+
+| Chunker | Chunks | Expected facts held by a chunk that passes the filter (of 40) | Out of corpus, nothing passes (of 14) | Refusal (of 48) | Facts (of 34) | Tier (of 48) |
+|---|---|---|---|---|---|---|
+| 300 characters, 50 overlap | 48 | 33 | 3 | 42 | 24 | **41** |
+| 1,000 characters, 50 overlap | 14 | 28 | 4 | 38 | 21 | 31 |
+| Whole articles | 6 | 24 | 7 | 36 | 18 | 28 |
+| **Structure-aware (today's)** | 26 | **34** | 4 | 41–43 | **27–28** | 30–32 |
+
+- **Structure-aware chunks put the most expected facts in front of the model,** and give the most of them in answers. Whole articles do worst on both: a long chunk's embedding averages many topics.
+- **The 300-character windows get the tier right far more often,** 41 of 48 against 30–32, far beyond one run's noise. With them, the draft AI policy's breach section passes for the five breach questions whose labels expect it, and the overdue retention policy stops passing for five questions only GDPR answers. With structure-aware chunks it's the reverse.
+- **The chunker stays.** Changing it would mean re-chunking, re-embedding and re-extracting production, whose claims are bound to today's chunk ids, and it would trade facts for tiers.
+
+### Latency
+
+**Locally** (P3.2: Postgres on the laptop, Gemini from India, 460 warm calls):
+
+| Step | p50 | p95 |
+|---|---|---|
+| Retrieval: embedding the question and searching | 11 ms | 16 ms |
+| Governance read | 2 ms | 3 ms |
+| Compliance check | 2 ms | 2 ms |
+| Model | 4.9 s | 9.4 s |
+| Audit write | 6 ms | 8 ms |
+
+**Live, as each ship recorded it** (a few questions each, so ranges, not percentiles):
+
+| Ship | Where | Each database step | Model | In all |
+|---|---|---|---|---|
+| Ship 2 (29 Nov) | Singapore | about 100 ms | 3.2–12.3 s | 5.7–15.5 s |
+| Ship 2.2 (30 Nov) | Singapore | 5–8 ms | 2.8–4.1 s | 2.8–4.6 s |
+| Ship 3 (4 Dec) | Oregon | about 700 ms | 1.7–2.9 s | 3.8–5.0 s |
+| Ship 4 (4 Dec) | Oregon | | 2.9–5.8 s | 5.1–7.9 s |
+| Ship 5 (5 Dec) | Oregon | | 2.0–10.6 s | 4.2–12.7 s |
+
+- **Ship 2's waits were the CPU quota's.** The free server may use 15 ms of CPU in every 100 ms. Embedding a question took 2.4–3.2 s, because the model padded every text to 256 tokens and ran on as many threads as it chose, and the steps after it then waited in whole 100 ms steps. Since Ship 2.2 a question is embedded at its own length on one thread, in 5–6 ms, with the same results on the 48 questions.
+- **Since Ship 3, the database is across the Pacific:** about 700 ms per database step, about 2 s of every answer.
+- **The rest is the model's thinking:** at Ship 5, 2.0–10.6 s of the 4.2–12.7 s, the longest for the AI-requests question and for the breach question with the planted addendum in the index.
+
+### Limits of the evaluation
+
+- **Sample sizes:** the 48 questions; 25 injection answers per configuration, from one poisoned document; 15 extraction labels; 6 conflict questions; 10 PDF questions.
+- **Noise:** one run of the 48 varies by up to 2 questions on refusal and facts, and before P3.2 each configuration was one run, so a change of one or two can't be told from noise.
+- **Two changes measured together:** P3.2's prompt brought concision and numbered citations at once, so their separate effects are unknown.
+- **Timings:** local ones are India → Gemini, compared with each other only; live ones are a few questions per ship.
+- **Fixed for every run:** one model, one date, one corpus, and labels frozen at the baseline, whose own mistakes stay.
+- **Keep rules on totals can hide a group's loss,** as v1-12 showed. Both rounds' verdicts are reported as their rules gave them, with the decision beside them.
+
+---
+
+## Trustworthy AI, dimension by dimension
+
+[Deloitte's Trustworthy AI™ framework](https://www.deloitte.com/us/en/what-we-do/capabilities/applied-artificial-intelligence/articles/trustworthy-ethical-ai-thought-leadership.html) is anchored on the dimensions below. Here is where this system stands on each, gaps included.
+
+- **Transparent and explainable.** Every tier states its reason, naming the document behind it; answers cite numbered sources, each listed with its document and heading; and each answer's audit row records the exact text it used, by hash, with its documents' governance at that moment. The compliance check quotes both sides of every gap. *Not covered:* the model's own reasoning. An answer shows its sources, not how the model weighed them.
+- **Fair and impartial.** Not applicable: the system makes no decisions about people. It answers questions about documents, and grades the documents, not the person asking.
+- **Robust and reliable.** The rules fail closed: anything unknown counts against a source. Changes to how it answers are measured on a frozen question set, the answer prompt over five fresh runs, and the misses are traced to their causes; CI runs the tests against a real Postgres on every push. *Gaps:* one model, 48 questions written by one person, and a tier right for 31 of 48, set by what retrieval lets in.
+- **Respectful of privacy.** Embeddings are computed on the server, so no embedding service sees the text, and a question goes to Gemini with only the passages that passed the filter. *Gaps:* each uploaded document goes to Gemini in full, once, for extraction; and in this demo the audit log, which keeps every question, is public, as the Query page says under the question box.
+- **Safe and secure.** Uploads and governance changes need a reviewer token, compared in constant time. Uploads are checked before anything is stored, and start unapproved. A daily limit caps what the public link can spend on the model. A document's text reaches the model escaped and labelled by code, and that was measured against a planted document. *Gaps:* static shared tokens with no roles, a scanner that catches only plain wordings, and a best-effort limit per address.
+- **Responsible.** The model is used only where its work can be checked: it drafts answers that cite their sources, and extracts claims that code verifies against the text before storing them. Every decision is code's or a named reviewer's: the AI never decides a tier, a verdict or an approval. *Gap:* nothing in code checks that an answer says what its sources say, or that they answer the question. A first shorter prompt gave a GOLD non-answer (v1-12); the evaluation caught it, and it wasn't shipped.
+- **Accountable.** Every governance change names its reviewer, and is recorded with the state before and after, in the change's own transaction, in a history the database refuses to edit. Only a reviewer can upload. *Gaps:* an upload is recorded in the server's log, not in the history, and the database's owner could drop the history's protection.
+
+---
+
+## Known limitations
+
+These are real, and worth stating plainly. The first seven matter most.
+
+**1. The grade speaks for the sources, not for the answer.** GOLD means every source the answer drew on is approved and current. Nothing in code checks that the answer says what its sources say, or that they answer the question: the model writes it, and the evaluation measures it.
+- **Where this showed:** a first shorter prompt answered "what are the rules for transferring data outside the EU" from Art. 15(2), which only mentions transfers, and the rules rated it GOLD. The shipped prompt refuses it, and its evaluation gated every out-of-corpus question, but the rules would grade such an answer the same way.
+- **The citations were read against their sources** on 10 answers per prompt, all supported: a sample, not a check on every answer.
+- **A refusal is a token the prompt asks for** (`NO_ANSWER_IN_CONTEXT`). A model that answers anyway, or refuses in its own words without the token, isn't caught: its reply is shown and graded by its sources. A reply that mixes a partial answer with the token is refused, by design.
+
+**2. Verification checks a claim's words, not its meaning.** Code keeps an extracted obligation only if its quote is in its chunk, and its number, unit and recipient are in the quote. It doesn't check what the number means, the topic, the one-line summary, or whether the obligation applies only in some cases.
+- **The clearest case:** "Accompany delayed breach notification with reasons for delay · 72 hours" passes every check, though the 72 hours is the trigger, not a deadline. Art. 33(1) says that a notification not made within 72 hours "shall be accompanied by reasons for the delay".
+- **Conditions:** the security policy's 2 hours covers payment data only, but counts as its requirement.
+- **Topics:** a real quote filed under the wrong topic would pass. On the seed documents, every topic was right (13 of 13).
+
+**3. The extraction misses permissions.** It looks for obligations that say when something must happen, and a limit worded as a permission slips through:
+- GDPR's "may be extended by two further months" (Art. 12(3)) was missed in every run;
+- the test addendum's "may take up to 90 days" was missed in 3 of 6 extractions.
+
+A document's claims come from the one model call at its upload, so a miss stays until the extractor changes. A deadline written without a numeral or number word ("a week", "an hour") is rejected too, since code can't find its number.
+
+**4. Every database step crosses the Pacific.** The API runs in Render's Oregon region, because Google's Gemini API refused calls from its Singapore region; the database stayed in Neon's Singapore region.
+- **Per answer:** each step pays about four round trips. The governance read, the compliance check's read and the audit write took about 700 ms each (4 Dec), about 2 s of every answer, against 5–8 ms in Singapore.
+- **At startup:** every stored vector is read the same way, so the index took 10.4 s to build (5 Dec), against 3.6 s in Singapore.
+- **The fixes, not made:** fewer round trips per step, one transaction per question, or the database in Oregon too.
+
+**5. The model's thinking sets the answer time.** A call's time follows the model's thinking tokens (r = 0.85–0.93), not the length of its answer: halving the answers left the median call unchanged. Live on 5 Dec, the model took 2.0–10.6 s of answers that took 4.2–12.7 s in all; in the evaluation, its median call was 4.4 s on the 48 and 8.2 s on the injection group. The lowest thinking level halved the time, but refused questions whose sources disagree ([docs/eval/p0.4.md](docs/eval/p0.4.md)), so the default stays.
+
+**6. Two answerable paraphrases are refused.** "will my data be shared?" and "can they say no to deleting my stuff" are refused in every run, though a chunk that passes holds their facts. The sentence that stops out-of-corpus answers costs this. A refusal is the safe failure; a confident wrong answer isn't.
+
+**7. The tier is only as right as what retrieval lets in.** The tier matches its label for 31 of the 48 questions a run, and 15 of the 17 misses are retrieval's:
+- a policy the label doesn't expect passes and sets the tier, usually the overdue retention policy turning GOLD into SILVER (6 a run);
+- the draft's section the label expects doesn't pass, so SILVER instead of BRONZE (5);
+- the chunk with the answer doesn't pass (4).
+
+300-character chunks set the tier right for 41 of 48, but give fewer facts, and production's extracted claims are bound to today's chunk ids, so the chunker stays ([Chunking, compared](#chunking-compared)).
+
+### Also
+
+**Retrieval and answers**
+- **The 1.2 relevance cutoff** was chosen by inspection, and swept only at P3.2, which found no better value. A short, casually phrased question can fall outside it even when the corpus answers it.
+- **The comparison judges only what retrieval found, and only by numbers.** A floor or a policy whose chunk misses the cutoff isn't compared. Recipients are named, not compared. Retention periods and "other" obligations are never compared, since a retention period can be a minimum or a maximum. 12 months against a year is `uncertain`, since 12 months can be 336 to 372 days. And the comparison doesn't know the question, so an access question can bring a breach card along.
+- **The evaluation set is 48 questions,** written and labelled by one person, and an answer's facts are checked by substring, which can pass "not 72 hours". Good for comparing configurations; too small for an absolute accuracy figure.
+- **An answer's citations need the page:** [2] is the second line of the list shown with it. An answer copied off the page loses that mapping.
+- **Answers show only a little Markdown:** paragraphs, lists, bold, italics and inline code. Links, images, headings and HTML are shown as typed, because an answer can repeat text planted in a document, and an image would make the browser fetch its address.
+
+**Documents and uploads**
+- **Whole documents go to Gemini:** each upload, in full, once, for extraction, and each question's passages with the question. The dashboard's upload form says so. Embeddings never leave the server.
+- **The extraction's topics are fixed and GDPR-shaped.** Working days and business days are kept but never compared, and a month counts 30 days. It was measured on five short documents and 15 labels, so recall on unfamiliar documents is unmeasured.
+- **Uploads are slow on the free server:** about 3 s per chunk, plus the extraction's call (24 s of a 7-chunk PDF's 32 s, 4 Dec). Hence the 100-chunk limit there, and one upload at a time.
+- **Only the extracted text is kept,** not the uploaded file, so an improvement to PDF cleaning can't reach documents already uploaded.
+- **PDF cleaning is heuristic.** Joining lines, dropping page furniture and rejoining hyphenated words are guesses that will misjudge some layouts. Tables come through as lines, and a scanned PDF is refused: there is no OCR.
+- **Headings are recognised by pattern:** only `Art. N GDPR` and `Section N.`. Anything else ("Article 5", "§ 3", "1.1") is packed line by line.
+- **The 10 MB limit is checked after the upload has arrived,** since the framework receives the whole request first.
+- **Instruction-like text is caught only in its plainest forms.** A reworded instruction passes the scanner. The measurement used one poisoned document, whose instructions Gemini ignored even undefended, so a stronger attack could do better.
+
+**Security and records**
+- **Reviewer tokens are static shared secrets:** no expiry, no roles, kept in the tab's session storage, where a cross-site scripting bug could read them. Production would use single sign-on with roles and short-lived tokens.
+- **Reads are public, because this is a demo:** the audit log keeps every question, and the history names the reviewers. The Query page warns against putting anything confidential in a question.
+- **The upload limit is per address and kept in memory,** so it resets when the server restarts or sleeps, and a determined client may get a fresh address. It's a second guard: uploading needs a reviewer token.
+- **The daily question limit is shared.** A stranger can use up the day's 200 questions and lock other visitors out until midnight UTC; a reviewer's questions are exempt, so a demo isn't. Its count is approximate: a restart recounts only the questions with an audit row, and a deploy briefly runs two servers, each counting on its own.
+- **The history is append-only up to the database's owner,** who could drop its triggers. The audit log is append-only by the code's own rule, without a trigger.
+- **An audit row identifies the text it used but doesn't keep it:** if a document's text changed, the hash would show that it changed, not what it said. Rows written before the migrations have no answer or hashes, and their times have no zone.
+
+**Operations**
+- **Governance is read once per question,** after retrieval and before the model, not in one transaction with the answer; the audit row records which state was used. Retiring and reinstating change Postgres and the index in two steps, and if the second fails, the index can disagree with Postgres until the next restart. Answers stay governed meanwhile.
+- **The index lives in the server's memory, and nothing limits its size.** It's rebuilt from the stored vectors at every start, in the 512 MB the free server has; the start peaked at 365 MB with 27 chunks (5 Dec). A persistent vector store, such as pgvector, is the scale fix.
+- **Cold starts:** the free server sleeps after 15 idle minutes, and a start takes about a minute of the app's own, mostly importing its libraries, plus Render's. The dashboard waits for it with a notice, and resends a read or a question once, never an upload or a change.
+- **Tests check logic, not answers.** The backend's tests run against a real Postgres built by the migrations, with the model faked through the real SDK, and CI runs them and the dashboard's on every push. Whether an answer is right is the evaluation's job. Untested: two uploads of one name racing each other, the startup handler as a whole, and the dashboard's pages in a browser.
+
+---
+
+## API
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/health` | Always HTTP 200: `status` (`ok` or `degraded`), whether the database answers, documents and chunks indexed, and the documents that failed to index at startup, each with a reason |
+| POST | `/query` | Ask a question, at most 200 a day across visitors unless the request carries a reviewer token; returns answer, tier, reason, `conflicts` (one report per topic where the sources disagree: the floor, each policy's verdict, the status and its reason, every claim quoted with its chunk's heading, such as `Art. 33 GDPR`), `refused` (true when there is no answer), warnings, sources (numbered by their order), distances, `headings` (the heading each source's chunk starts with, such as `Art. 33 GDPR`, or `null`) and `timings_ms` (retrieval, governance read, conflicts, generation, audit write, total) |
+| GET | `/documents` | Document inventory in upload order, with each document's type and whether it's past its review date (`expired`) |
+| GET | `/documents/{filename}/obligations` | A document's extracted obligations, each with its quote, topic, recipient, number, unit and hours, and its extraction status (`done`, `failed`, or `null` for not yet extracted) |
+| POST | `/upload` | Upload (reviewer token) a `.txt` or `.pdf` (at most 10 MB, 300 pages and 300 chunks, or 100 chunks on the live server), with its owner, version, review date and type (`doc_type`: `regulation` or `internal_policy`, the default); stored in Postgres with its vectors, indexed immediately, unapproved by default; then its obligations are extracted, and the reply gives `extraction_status` (`done` or `failed`), how many were kept, and the scanner's `injection_flags` (`[]` for none) |
+| GET | `/reviewer` | The name of the reviewer whose token is sent (reviewer token): the dashboard's sign-in check |
+| POST | `/documents/{filename}/approve` | Approve a document (reviewer token) |
+| POST | `/documents/{filename}/unapprove` | Revoke approval (reviewer token) |
+| POST | `/documents/{filename}/retire` | Retire a document (reviewer token): its chunks leave the index at once; its row, text and vectors are kept |
+| POST | `/documents/{filename}/reinstate` | Reinstate a retired document (reviewer token): indexed again from its stored text, unapproved |
+| POST | `/documents/{filename}/doc-type` | Change a document's type (reviewer token), with a JSON body `{"doc_type": "regulation"}` or `"internal_policy"`. A promotion to regulation revokes the approval, and a demotion keeps it; the reply gives the type and the approval |
+| GET | `/audit` | Full audit log, newest first: each row's answer, the exact chunks it used, each with its heading from the final ship, and the conflicts it reported |
+| GET | `/governance-events` | Governance history, newest first: who changed what, when, and the document's state before and after; `?filename=` for one document |
+
+Errors, each with a plain message in `detail`:
+- `400` on an empty question, or an upload's name, owner, version, review date or type
+- `401` on uploading, approving, revoking, retiring, reinstating or changing a type, or checking a token at `/reviewer`, without a valid reviewer token
+- `404` on an unknown document
+- `409` on a duplicate filename, or on reinstating a document that isn't retired or whose text was never stored
+- `413` on an upload over 10 MB, a PDF over 300 pages, or a text over the chunk limit
+- `422` on an upload with no extractable text, a password-protected or unreadable PDF, or a .txt that isn't UTF-8, and on a type change to anything but the two types
+- `429` on an 11th upload from one address within an hour, and on a question past the day's limit (200 unless `QUERIES_PER_DAY` says otherwise; never a reviewer's), each with `Retry-After`
+- `500` if indexing an upload or a reinstated document fails (nothing is saved or changed), and `{"detail": "internal error"}` for any other unexpected failure on any route, a database that can't be read included; the details go to the server log, never to the client
+- `502` when the model provider rejects this server's access, so retrying won't help until someone fixes it: `{"detail": "the model provider rejected this server's access, so retrying won't help until it's fixed"}`. Google's code, status and message go to the server log, without a traceback and never with a key. The cases:
+  - **Billing:** a 402, or a 429 saying "prepayment credits are depleted". The API key's project has used up its prepaid credits, and they're topped up in **AI Studio's billing** (ai.studio/projects). It happened on 5 Dec, and the live site's answers failed with "internal error" until the credits were topped up.
+  - **A bad key:** a 400 `INVALID_ARGUMENT` whose reason is `API_KEY_INVALID`.
+  - **A location or billing block:** a 400 `FAILED_PRECONDITION`, as the Singapore region got at Ship 3.
+  - **A permission or a model this key can't use:** a 401, 403 or 404.
+
+  An upload whose extraction meets one of these still succeeds, marked `extraction_status: failed`, and the dashboard says the compliance check can't use the document yet. `extract_all.py` stops at the first, says why, and leaves the other documents for its next run.
+- `503` when the model is unavailable (Gemini answers 408, 429, 500, 502, 503 or 504, times out after a minute, or can't be reached), or while another document is being indexed (an upload or a reinstate). Any other 429 is the rate limit: busy, so worth a retry
+
+Every error response, the 500s included, carries the CORS headers, so the dashboard can show it. CORS allows three origins, each by name: the dashboard's two Vercel addresses and `http://localhost:3000`. A pattern for `*.vercel.app` would let anyone's Vercel project call the API from its visitors' browsers.
 
 ---
 
@@ -366,7 +645,7 @@ DATABASE_URL=postgresql://user:password@localhost:5432/compliance
 REVIEWER_TOKENS=yourname:a_token_you_generated
 ```
 
-Generate each reviewer token with `python -c "import secrets; print(secrets.token_urlsafe(32))"`, in your own terminal. Without `REVIEWER_TOKENS`, everything works except approving, revoking, retiring and reinstating, which answer 401.
+Generate each reviewer token with `python -c "import secrets; print(secrets.token_urlsafe(32))"`, in your own terminal. Without `REVIEWER_TOKENS`, everything works except uploading, approving, revoking, retiring, reinstating and changing a type, which answer 401. `QUERIES_PER_DAY` sets the daily question limit, 200 when unset.
 
 Create the tables with the migrations, load document metadata, then store each seed document's text:
 
@@ -377,7 +656,7 @@ python backfill_content.py
 python backfill_vectors.py
 ```
 
-`backfill_vectors.py` stores each chunk's vector, so the API starts without re-embedding; without it, startup still works, embedding the documents again. Then extract the seed documents' obligations (one model call each; `--dry-run` lists them without calling):
+`backfill_vectors.py` stores each chunk's vector, so the API starts without re-embedding; without it, startup still works, embedding the documents again. Then extract the seed documents' obligations (one model call each; `--dry-run` lists them without calling), and scan them for instruction-like text:
 
 ```bash
 python extract_all.py
@@ -404,151 +683,19 @@ alembic -x db=test upgrade head
 pytest
 ```
 
-Each database test runs inside a transaction that is rolled back afterwards, so the database stays empty. GitHub Actions runs the same steps on every push, against a fresh Postgres, and lints and builds the dashboard.
+Each database test runs inside a transaction that is rolled back afterwards, so the database stays empty. GitHub Actions runs the same steps on every push, against a fresh Postgres; the dashboard's repository has its own CI, which lints, tests and builds it.
 
 The frontend is a separate repository: [compliance-dashboard](https://github.com/rajkhatri08/compliance-dashboard).
 
 ---
 
-## API
-
-| Method | Path | Purpose |
-|---|---|---|
-| GET | `/health` | Always HTTP 200: `status` (`ok` or `degraded`), whether the database answers, documents and chunks indexed, and the documents that failed to index at startup, each with a reason |
-| POST | `/query` | Ask a question; returns answer, tier, reason, `conflicts` (one report per topic where the sources disagree: the floor, each policy's verdict, the status and its reason, every claim quoted with its chunk's heading, such as `Art. 33 GDPR`), `refused` (true when there is no answer), warnings, sources, distances and `timings_ms` (retrieval, governance read, conflicts, generation, audit write, total) |
-| GET | `/documents` | Document inventory in upload order, with each document's type and computed expiry status |
-| GET | `/documents/{filename}/obligations` | A document's extracted obligations, each with its quote, topic, recipient, number, unit and hours, and its extraction status (`done`, `failed`, or `null` for not yet extracted) |
-| POST | `/upload` | Upload a `.txt` or `.pdf` (at most 10 MB, 300 pages and 300 chunks, or 100 chunks on the live server), with its owner, version, review date and type (`doc_type`: `regulation` or `internal_policy`, the default); stored in Postgres with its vectors, indexed immediately, unapproved by default; then its obligations are extracted, and the reply gives `extraction_status` (`done` or `failed`), how many were kept, and the scanner's `injection_flags` (`[]` for none) |
-| GET | `/reviewer` | The name of the reviewer whose token is sent (reviewer token): the dashboard's sign-in check |
-| POST | `/documents/{filename}/approve` | Approve a document (reviewer token) |
-| POST | `/documents/{filename}/unapprove` | Revoke approval (reviewer token) |
-| POST | `/documents/{filename}/retire` | Retire a document (reviewer token): its chunks leave the index at once; its row, text and vectors are kept |
-| POST | `/documents/{filename}/reinstate` | Reinstate a retired document (reviewer token): indexed again from its stored text, unapproved |
-| POST | `/documents/{filename}/doc-type` | Change a document's type (reviewer token), with a JSON body `{"doc_type": "regulation"}` or `"internal_policy"`. A promotion to regulation revokes the approval, and a demotion keeps it; the reply gives the type and the approval |
-| GET | `/audit` | Full audit log, newest first: each row's answer, the exact chunks it used, and the conflicts it reported |
-| GET | `/governance-events` | Governance history, newest first: who changed what, when, and the document's state before and after; `?filename=` for one document |
-
-Errors, each with a plain message in `detail`:
-- `400` on an empty question, or an upload's name, owner, version, review date or type
-- `401` on approving, revoking, retiring, reinstating or changing a type, or checking a token at `/reviewer`, without a valid reviewer token
-- `404` on an unknown document
-- `409` on a duplicate filename, or on reinstating a document that isn't retired or whose text was never stored
-- `413` on an upload over 10 MB, a PDF over 300 pages, or a text over the chunk limit
-- `422` on an upload with no extractable text, a password-protected or unreadable PDF, or a .txt that isn't UTF-8, and on a type change to anything but the two types
-- `429` on an 11th upload from one address within an hour, with `Retry-After`
-- `500` if indexing an upload or a reinstated document fails (nothing is saved or changed), and `{"detail": "internal error"}` for any other unexpected failure on any route, a database that can't be read included; the details go to the server log, never to the client
-- `502` when the model provider rejects this server's access, so retrying won't help until someone fixes it: `{"detail": "the model provider rejected this server's access, so retrying won't help until it's fixed"}`. Google's code, status and message go to the server log, without a traceback and never with a key. The cases:
-  - **Billing:** a 402, or a 429 saying "prepayment credits are depleted". The API key's project has used up its prepaid credits, and they're topped up in **AI Studio's billing** (ai.studio/projects). It happened on 5 Dec, and the live site's answers failed with "internal error" until the credits were topped up.
-  - **A bad key:** a 400 `INVALID_ARGUMENT` whose reason is `API_KEY_INVALID`.
-  - **A location or billing block:** a 400 `FAILED_PRECONDITION`, as the Singapore region got at Ship 3.
-  - **A permission or a model this key can't use:** a 401, 403 or 404.
-
-  An upload whose extraction meets one of these still succeeds, marked `extraction_status: failed`, and the dashboard says the compliance check can't use the document yet. `extract_all.py` stops at the first, says why, and leaves the other documents for its next run.
-- `503` when the model is unavailable (Gemini answers 408, 429, 500, 502, 503 or 504, times out after a minute, or can't be reached), or while another document is being indexed (an upload or a reinstate). Any other 429 is the rate limit: busy, so worth a retry
-
-Every error response, the 500s included, carries the CORS headers, so the dashboard can show it. CORS allows three origins, each by name: the dashboard's two Vercel addresses and `http://localhost:3000`. A pattern for `*.vercel.app` would let anyone's Vercel project call the API from its visitors' browsers.
-
----
-
-## Known limitations
-
-These are real and worth stating plainly.
-
-**Governance is read once per question, not in one transaction with the answer.** It is read after retrieval, before the model is asked. A change committed while the model is answering is judged by the state read before it; the audit row records that state beside each chunk, so which one was used is always on record. If Postgres can't be read, the question fails with a 500 before the model is asked. Retiring and reinstating change Postgres and the index in two steps: if the second fails, or two reviewers change one document at the same moment, the index can disagree with Postgres until the next restart rebuilds it. Answers stay governed meanwhile, because a retired document's chunks are dropped at read time and a document without a row counts as unapproved; at worst an active document is missing from the index.
-
-**Only the extracted text is kept, not the uploaded file.** The original PDF is never stored. An improvement to PDF cleaning can't be applied to documents uploaded before it, because their raw text is gone. The seed documents can be re-extracted from `documents/`.
-
-**The index is rebuilt in memory on every start, and nothing limits its total size.** Each start reads every chunk's stored vector from Postgres and adds it to an in-memory ChromaDB collection: 0.6 seconds for 736 chunks, where embedding them again took 53 seconds. But the collection lives in the server's 512 MB, and each upload adds to it: with 27 chunks, the live server's start peaked at 370 MB (29 Nov). A persistent vector store (for example pgvector) is the scale fix.
-
-**Uploads are slow on the free server.** Embedding takes about 0.2 CPU-seconds per chunk on a laptop. On Render's free instance, a 16-page PDF of 71 chunks took 3 minutes 34 seconds from upload to searchable, about 3 seconds per chunk (timed 22 Nov), and a PDF of 7 chunks 23.4 seconds, with the server's memory peaking at 357 MB (29 Nov). The live server therefore limits uploads to 100 chunks, about 5 minutes; a longer document is refused within seconds and must be split into smaller files. Reinstating a retired document whose vectors were never stored embeds it again, just as slowly; one at a time, like uploads.
-
-**Answers take 4–5 seconds on the free server, about 2 of them crossing the Pacific.**
-- **Where it runs:** since 4 Dec the backend runs in Render's Oregon region, while the database stays in Neon's Singapore region. Google's Gemini API refused every call from Render's Singapore region ("User location is not supported for the API use").
-- **What that costs:** each database step pays about four round trips across the Pacific. On 4 Dec the governance read, the compliance check's read and the audit write took about 700 ms each, the model 1.7–2.9 s, and a whole answer 3.8–5.0 s. The server's start reads every stored vector the same way: its index took 10.2 s to build, against 3.6 s in Singapore.
-- **The fixes, not yet made:** fewer round trips per step, one transaction per question, or the database in Oregon too.
-
-In Singapore, on 30 Nov, three questions took 2.8–4.6 seconds each, of which the model took 2.8–4.1 s. Embedding the question took 5–6 ms (430 ms for the first question after a start), searching the index 1–22 ms, and the governance read 5–8 ms.
-
-It used to be slower still. The server may use 15 ms of CPU in every 100 ms (its container's limit, 0.15 of one CPU), and on 29 Nov embedding the question took 2.4–3.2 s of every answer:
-- the embedding model pads every text to 256 tokens, so a short question cost as much as a full chunk;
-- it ran on as many threads as it chose, which spent CPU the share didn't have;
-- having used up the share, searching and the governance read waited in whole 100 ms steps.
-
-From Ship 2.2 a question is embedded at its own length and the model runs on one thread, for the same chunks in the same order on the 48 evaluation questions. Chunks are still padded: with one thread an upload's embedding uses about half the CPU, but locally takes up to 2.5 times as long.
-
-**Tables come through as lines.** pypdf reads a table row by row, and rows are packed into chunks with their neighbours, so a question answered by one row competes with prose on the same topic.
-
-**The 10 MB limit is checked after the upload has arrived.** The web framework receives the whole request, buffering anything over 1 MB in a temporary file, before the endpoint can measure it. An oversized upload is refused with a clear message, but only once it has been sent in full.
-
-**PDF cleaning is heuristic.** The line-joining regex uses punctuation and capitalisation to guess where a sentence continues across a line or page break. The furniture rule recognises a header or footer by its repetition at the page edges. The hyphen rule rejoins a word split at a line end, so a compound broken at its own hyphen ("pre-train") loses the hyphen. They work on the documents tested, but they are guesses, not rules, and they will misjudge some layouts. A scanned PDF is refused, not read: there is no OCR.
-
-**The 1.2 relevance cutoff was chosen by inspection, and measured only at P3.2.**
-- **The sweep:** retrieval only, from 0.90 to 1.50. No cutoff found more expected sources without letting another out-of-corpus question retrieve something, so 1.2 stays ([docs/eval/p3.2.md](docs/eval/p3.2.md)).
-- **What it doesn't stop:** only 4 of the 14 out-of-corpus questions. For the other ten, the refusal is the model's.
-- **Casual questions:** short, casually phrased questions match more weakly than formal ones, and can fall outside it even when the corpus answers them.
-
-**The evaluation set is 48 questions**, all written and labelled by one person. An answer's facts are checked by substring, which can pass a wrong answer that contains the phrase ("not 72 hours") and miss a correct one worded differently. Large enough to compare configurations against each other on the same questions; too small to claim an absolute accuracy figure with confidence.
-
-**Instruction-like text is caught only in its plainest forms.** The upload scanner's seven patterns are narrow on purpose: the broad forms ("act as", "disregard") flagged ordinary legal text 11 times on the PDF test set, ten of them in the EU AI Act. A reworded instruction passes unflagged. The structural defences don't depend on it: the tier, the comparison and approval are code's, whatever the text says. The measurement used one poisoned document whose instructions Gemini ignored even undefended, so a stronger attack could do better than the results above.
-
-**An answer's citations need the page.**
-- **What they look like:** since P3.2b, answers cite each source as [2], the number of the line under the answer that lists it. An answer copied off the page loses that mapping.
-- **Shorter, not faster:** the prompt that does this halved the answers, a median of about 400 characters, but not the model's time. A call's time follows the model's thinking, not the length of what it writes ([docs/eval/p3.2b.md](docs/eval/p3.2b.md)).
-
-**The model can ignore the refusal instruction.** A refusal is recognised by the token the prompt asks for (`NO_ANSWER_IN_CONTEXT`). A model that answers a question its sources don't cover, or refuses in its own words without the token, isn't caught: its reply is shown as an answer and tiered by its sources. In the P0.4 evaluation, each of the model's 14 refusals was the bare token and no answer refused in words ([docs/eval/p0.4.md](docs/eval/p0.4.md)), but that is 41 replies from one model version. A reply that mixes a partial answer with the token is refused, by design.
-- **This refusal is the main defence:** the cutoff stops only 4 of the 14 out-of-corpus questions, so the refusal stops the rest.
-- **A first shorter prompt weakened it, so it wasn't shipped (P3.2).** It answered "what are the rules for transferring data outside the EU" in 3 runs of 5, from Art. 15(2)'s right to be told of the safeguards. That is faithful to its source, but not the rules asked about, which aren't in the corpus.
-- **Today's prompt (P3.2b) says it outright:** a source that only mentions the topic, or answers a different question about it, doesn't answer it. It refused every out-of-corpus question in every run.
-- **What that costs:** it also refuses one answerable paraphrase every time, "can they say no to deleting my stuff". A refusal is the safe failure; a confident wrong answer isn't.
-
-**Whole documents are sent to Gemini.** Each uploaded document goes to Google's Gemini API in full, once, at upload, so its obligations can be extracted, and the passages relevant to each question go with that question. The dashboard's upload form says so. Embeddings are computed on the server and never leave it.
-
-**The obligation extraction has blind spots.**
-- **Its topics are fixed and GDPR-shaped:** breach notification, data subject requests, incident escalation, vendor assessment and retention. Anything else is `other`.
-- **A number must be written as digits or as an English word up to ninety-nine.** "A week", "a month" or "an hour" has no number, so such a claim is rejected, as is a number in another language. In a public privacy policy this rejected one claim that was arguably right.
-- **Working days and business days are kept but never compared,** and a month counts 30 days.
-- **Code checks the quote, the number, the unit and the recipient, not the topic or the one-line summary.** A real quote filed under the wrong topic passes; on the seed documents, every topic was right (13 of 13).
-- **A document's claims come from the one model call at its upload.** Three runs on the seed documents found the same obligations (chunk, topic, number and unit). Where some quotes start, and the recipients' wording ("the Data Protection Officer" or "Data Protection Officer"), differed between runs.
-- **It was measured on five short documents and 15 labels written by one person,** so recall on unfamiliar documents is unmeasured.
-- **A failed extraction leaves the document without claims** until someone runs `extract_all.py`. The document stays searchable.
-
-**The comparison judges only what retrieval found, and only by numbers.**
-- **What retrieval found:** a floor or a policy whose chunk misses the relevance cutoff isn't compared; the draft's breach section misses it on every breach question in the evaluation. Comparing every in-force claim in the corpus would catch that, but it would show sources the answer never used.
-- **Conditions are ignored:** the security policy's 2 hours applies only to payment data, but counts as its requirement.
-- **Recipients are named, not compared:** a policy whose recipient differs from the floor's can still be a gap. The reason sentence names both, so a reviewer can judge.
-- **Retention periods and "other" obligations are never compared:** a retention period can be a minimum or a maximum, and the claim doesn't say which.
-- **12 months against a year is `uncertain`,** since 12 months can be 336 to 372 days.
-- **The comparison doesn't know the question.** In the evaluation, two questions about access requests also retrieve the retention policy's breach section and Art. 33, so each gets a breach GAP beside the access-request GAP it asked about. A question the system refuses still shows its sources' conflicts. Telling which topic a question is about would bring the model, or the question's wording, into a decision that code makes from the sources alone.
-
-**The extraction lengthens uploads.** One call per upload took 3 to 24 seconds locally, set by how long the model thinks, which follows how many obligations a document holds. A short PDF's upload on the free server would roughly double (an estimate until it is timed there). Another upload waits meanwhile.
-
-**Reviewer tokens are static shared secrets.** A token never expires and can't be limited to some actions: there are no roles. It is sent with every change, and replacing one means changing `REVIEWER_TOKENS` and restarting. The dashboard keeps it in the tab's session storage, where any script running on the page can read it: a cross-site scripting bug would leak it. Production would use single sign-on (OIDC) with roles and short-lived tokens, kept where page scripts can't reach them.
-
-**The upload limit is per address, and kept in memory.** It resets whenever the server restarts or sleeps. On the live server, the address is the one Render's proxy passes on (`FORWARDED_ALLOW_IPS=*`). On 29 Nov the access log showed each visitor's own address, as Render said in 2021 it would; but a 2024 report by a user says a visitor can add an address of their own, so a determined visitor may get a fresh allowance. The limit stops a careless flood, not a determined attacker. What bounds the harm is that every upload starts unapproved, within the size, page and chunk limits, one at a time.
-
-**The history is append-only up to the database's owner,** who could drop the triggers.
-
-**Answers are shown with only a little Markdown.** The dashboard draws an answer's paragraphs, line breaks, lists, bold, italics and inline code, and shows everything else exactly as typed: HTML, images, links and headings. An answer can repeat text planted in an uploaded document, and an image would make the browser fetch its address, which could carry data away; a link could be clicked. The renderer is the dashboard's own, about 170 lines with its comments: it makes only a handful of elements, takes no attribute from the answer, and lets React escape all the text.
-
-**Tests check logic, not answers.** The unit tests cover the tier rules and their order, the refusal check, the chunker, PDF cleaning, every upload check, chunk ids, the audit row, the mapping of model failures to 503 (through the real Gemini SDK on a simulated network) and the CORS headers on error responses, reviewer tokens (missing, wrong, unset, malformed) and the upload limit. The database tests run against a real Postgres built by the migrations: storing an upload with its vectors, a duplicate refused by the database's own unique constraint, the clean-up after a failed index, the approve, revoke, retire and reinstate endpoints, a question's audit row, and an approval, a revocation, a retirement and a reinstatement each changing the next answer on the same index, with no restart. They also cover each change's governance event, written in the change's own transaction, and Postgres refusing to update, delete or truncate the history. CI runs them all on every push. The obligation extraction's tests cover every rule a claim must pass, a reply that stops early or isn't JSON, a busy model (retried by the backfill, never by an upload), and the claims and the document's extraction status stored in one transaction, never twice for one version. The comparison's tests run it on the claims the extraction kept from the seed documents, check it against the evaluation's frozen conflict labels, and cover every rule with cases of their own: the month that makes a verdict uncertain, a draft that never decides, a regulation that isn't in force. The conflicts' tests follow a question from upload to audit: two documents' claims extracted (the model faked), both approved, the gap returned beside the tier and recorded in the audit row, then a revoked regulation setting no floor on the next question, with no restart. The dashboard's tests draw the compliance cards from real reports and check that a document's text, an image tag or a Markdown link planted in it included, only ever appears as text. The prompt's tests check that a document's own `</source>` can't end its source, that each source carries the standing code gave it, and that a flagged upload's warning stays after approval. Whether an answer is right is the evaluation's job, not the tests'. Still untested: two uploads of one name racing each other (the test reproduces the second insert, not the race), the startup handler as a whole (its parts are tested separately), and the dashboard's pages in a browser. CI lints and builds the dashboard, and unit-tests its API calls (the wait for `/health`, the wait after a quiet spell, the time limits), the text it builds from replies, and the HTML it draws from answers, an answer carrying HTML, an image and a link included.
-
-**Heading detection is pattern-based.** The chunker recognises two kinds of heading: a line that is exactly `Art. N GDPR` (a long article is then split at its numbered paragraphs, `1.`, `2.` …) and a line starting `Section N.`. A document structured any other way — "Article 5", "§ 3", "1.1" — gets the fallback: lines packed into chunks of up to 1,000 characters. It splits only between lines, so in a hard-wrapped text file a chunk can end mid-paragraph, and a single line over 1,500 characters is cut into 1,000-character pieces overlapping by 50, wherever the cuts fall.
-
-**Audit rows written before the migration are incomplete.** They have no answer and no chunk hashes, and their chunk ids are the old positional ones (`chunk_5` meant whatever was sixth when the index was built), which no longer resolve. Their times are in the local time of whichever machine wrote them (IST or UTC) with no zone recorded (the dashboard shows them as written, marked "time zone not recorded"), and a question with no relevant source shows a distance of `0.0` instead of none. They are left as they were written: the audit log is append-only.
-
-**An audit row identifies the text it used but doesn't keep it.** The content hash proves which text an answer was drawn from. If a document's text later changes, the hash shows that it changed, not what it said before. Keeping that would need a history of document versions.
-
-**Cold starts.** Render's free tier sleeps after 15 idle minutes, and the next request waits for a full start. Measured in Render's logs on 22 Nov, the app's own start took about 49 seconds: 29 s importing its libraries on a small share of one CPU (0.15, its container's limit), then 20 s of startup, which included downloading the embedding model (79 MB) from S3 every time. A restart or deploy took about 3 minutes in all; the rest is Render's. From P0.4, Render's build downloads the model once, and a start loads it from disk: on 29 Nov a cold start took 33–42 s of imports, then about 10 s of startup, 6 s of it loading the model, and a page opened while the server slept loaded by itself about a minute later. Since Ship 2.2 that startup takes about 5 s, the model ready in 1.9 s (30 Nov). The imports remain the largest part. A restart from Render's dashboard has no downtime: the old instance answers until the new one is ready. The dashboard waits out a wake-up: it asks `/health` every 3 seconds, with a notice up, and loads a page's data only once it has answered (for up to 5 minutes; after that, the page shows its own error). A tab that hasn't heard from the backend for 10 minutes asks `/health` again before it sends anything, so an old tab doesn't send an upload or a governance change into a sleeping server: on 29 Nov one such upload woke the server but never reached the app. Every request has a time limit, from 30 seconds for a read to 10 minutes for an upload. A read or a question that gets no reply, or none in time, waits for `/health` again, with the notice, and is sent once more. An upload or a governance change isn't resent, because it may have gone through: the page says so, and how to check.
-
----
-
 ## Design decisions worth explaining
 
-**Retrieval built directly rather than with LangChain.** A splitter is a few lines of configuration that hide chunk boundaries, overlap behaviour and edge cases — precisely the things that determined the 78%-to-95% improvement. Building it manually meant those failures were visible and diagnosable.
+**Retrieval built directly rather than with LangChain.** A splitter is a few lines of configuration that hide chunk boundaries, overlap behaviour and edge cases, which are precisely what decided retrieval quality here ([Chunking, compared](#chunking-compared)). Building it by hand kept those failures visible and diagnosable.
 
 **ChromaDB's built-in embedding function rather than sentence-transformers.** The original implementation loaded `all-MiniLM-L6-v2` through PyTorch. `pip freeze` captured the CUDA-enabled build, which pulled roughly 2 GB of GPU libraries onto a 512 MB instance and killed the deploy with SIGKILL. Chroma ships the same model through ONNX at 79 MB. Same embeddings, same results, deployable.
 
-**Expiry computed at request time, not stored.** A stored flag goes stale the day it should flip.
+**Review status computed at request time, not stored.** A stored flag goes stale the day it should flip.
 
 **Configuration through environment variables.** `os.getenv("DATABASE_URL", fallback)` means the same code runs locally against Postgres on `localhost` and in production against Neon, with no changes.
 
@@ -556,6 +703,6 @@ From Ship 2.2 a question is embedded at its own length and the model runs on one
 
 ## Stack
 
-Python 3.14 · FastAPI · SQLAlchemy · ChromaDB · pypdf · Google Gemini · PostgreSQL
+Python 3.14 · FastAPI · SQLAlchemy · Alembic · ChromaDB · pypdf · Google Gemini 3.6 Flash · PostgreSQL
 Next.js 16 · React · Tailwind · Recharts
 Render · Vercel · Neon

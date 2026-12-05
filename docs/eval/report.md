@@ -235,6 +235,7 @@ The four chunkers, on the same 48 questions ([p3.2.md](p3.2.md), `evals/results/
 | Ship 2.2 (30 Nov) | Singapore | 3 | embedding 5–6 ms, search 1–22 ms | 5–8 ms | — | 2.8–4.1 s | | 2.8–4.6 s |
 | Ship 3 (4 Dec) | Oregon | not recorded | embedding 6–13 ms | 696–701 ms | 696–702 ms | 1.7–2.9 s | 696–707 ms | 3.8–5.0 s |
 | Ship 4 (4 Dec) | Oregon | 3 | | | | 2.9–5.8 s | | 5.1–7.9 s |
+| Ship 5 (5 Dec) | Oregon | 5 | | | | 2.0–10.6 s | | 4.2–12.7 s |
 
 - **Ship 2's slow governance read** was the CPU quota's wait, not the network. Render gives 15 ms of CPU in every 100 ms, and the question's embedding used each period up. Ship 2.2 cut the embedding to 5–6 ms, and the read fell to 5–8 ms.
 - **In Oregon, each database step costs about 700 ms,** against 5–8 ms in Singapore: about four round trips across the Pacific to Neon, about 2 s per answer.

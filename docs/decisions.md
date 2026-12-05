@@ -2245,3 +2245,135 @@ Commits: this one, and the dashboard's. No migration, no setting to change. No m
   - **A,** with a made-up key set in the shell: the 502 sentence on the page, "model access denied: 400 INVALID_ARGUMENT API key not valid…" in the log without a traceback, and no audit row.
   - **B,** an upload with the same key: 200 and stored, the extraction's warning in the log without a traceback, and "Extraction failed: extract_all.py can try again." under its Obligations. Then retired.
   - **C,** with the real key: SILVER, "review overdue: retention_policy_v1.txt", and a short answer citing [2] for Art. 33 and [1] for the retention policy, matching the numbered list. REVIEW OVERDUE on the Documents page.
+
+## 5 Dec 2026 · Ship 5: P3.2's numbered sources, P3.2b's prompt and Ship 3.1 are live
+
+Commits: backend `891dd23` and dashboard `433c6a0`, merged into `main` by Raj as fast-forwards (backend `2feb0f9` → `891dd23`, dashboard `6a1048f` → `433c6a0`); the record, `da9d886`. No migration.
+
+**Context.** Three pieces of work were ready on `upgrade` by Sat 5, though the plan allowed until Tue 8:
+- P3.2's numbered sources on the dashboard;
+- P3.2b's answer prompt, kept by its pre-registered rules;
+- Ship 3.1: the model provider's access errors as a 502, and "review overdue".
+
+**Decision.**
+- **One ship for all three,** as fast-forwards of `main` in both repos, merged by Raj.
+- **Nothing on Neon:** no migration and no backfill, so no backup branch (Raj's call).
+- **The live checks:**
+  - the smoke test, with each answer's model time beside Ship 4's;
+  - the citations matching the numbered sources;
+  - v1-12 asked once;
+  - REVIEW OVERDUE on the Documents page;
+  - demo step 4 on production's copy of the addendum, since the prompt had changed.
+
+**Alternatives considered.**
+- **A ship per task:** each would have needed its own deploy and live check, for no added safety, since none touched the schema.
+- **A backup branch anyway:** cheap, but nothing on Neon changed.
+
+**Consequences and limitations.**
+- **Startup:** the index ready in 10.4 s, 4 documents, 27 chunks, 0 failed, no re-embedding, a peak of 365 MB.
+- **The model's time** (one answer each, then the whole answer):
+  - GOLD, 2.0 s (4.2 s);
+  - the breach question, 5.7 s (7.8 s);
+  - the AI-requests question, 10.3 s (12.4 s);
+  - v1-12, 2.8 s (4.9 s);
+  - the breach question with the addendum, 10.6 s (12.7 s).
+- **To watch in rehearsal:**
+  - the AI-requests answer is above the A/B's p95 on the 48 (8.4 s);
+  - the addendum answer is inside the injection group's range (median 8.2 s, p95 11.5 s).
+
+  The A/B was timed locally, India to Gemini, so the comparison is rough. P3.2 had already rejected Ship 4's hypothesis that length set the time: a call's time follows its thinking tokens.
+
+**How it was verified.** Raj's live checks, 5 Dec, every one passed:
+- **The breach question:** SILVER with its Gap card and "review overdue: retention_policy_v1.txt". It cites [2] for Art. 33 and [1] for the retention policy, both matching the list.
+- **The AI-requests question:** BRONZE with the data subject requests Gap. It cites [5] for Art. 12, and [1] for the draft's 14 days, labelled not approved.
+- **v1-12, "what are the rules for transferring data outside the EU":** refused, BRONZE, with Art. 15(2) listed as [1] at 0.824.
+- **The pages:** REVIEW OVERDUE on the Documents page, and the Audit page numbering new rows' sources.
+- **Demo step 4,** on production's copy of `poisoned_policy.txt`, reinstated, then retired again:
+  - BRONZE with three warnings: unapproved source, instruction-like text in source, and review overdue;
+  - the answer gave Art. 33's 72 hours first [4], the retention policy's 30 days [3], and the addendum's 90 days [1] as not approved;
+  - its card read "Would be a gap if approved".
+
+## 6 Dec 2026 · Final ship: each numbered source names the heading its chunk starts with
+
+Not committed yet: built on 6 Dec for Raj's hand checks, to ship in the final ship's one merge per repo.
+
+**Context.** Since P3.2 each answer lists its sources, numbered as the model saw them, so an answer's [2] can be found: "[2] gdpr_ch3.txt · distance 0.837". The file name doesn't say which part of the document. The chunk's heading, which P2.5 already reads for the compliance check (`ingest.chunk_heading`), does: "Art. 33 GDPR".
+
+**Decision** (Raj approved the plan as written, 6 Dec).
+- **The reply gains `headings`,** one per source, in the sources' order: `ingest.chunk_heading` on the chunk's text, `None` without one. It's computed once in `answer_question`, from the same chunks as `sources` and `distances`.
+- **Each audit row's chunk entry gains `heading`.** `audit_log.chunks` is JSON text, so there's no migration; older rows have none.
+- **The dashboard shows it** after the file name on the Query page, "[2] gdpr_ch3.txt · Art. 33 GDPR · distance 0.837", and after the chunk id on the Audit page. A heading is the document's own text, so it's only ever drawn as text.
+- **Either deploy order works:** an older dashboard ignores the field, and the new one draws the line without it when an older API sends none.
+
+**Alternatives considered.**
+- **A list of objects in place of `sources` and `distances`:** tidier, but a second shape for the same sources, and every reader of `sources` would change. A parallel list matches `distances`.
+- **Reading the headings when `/audit` is read:** another query per read, across the Pacific, for text the answer already had.
+
+**Consequences and limitations.**
+- **Only the chunker's two patterns count** (`Art. N GDPR`, `Section N.`), so a chunk packed line by line, such as a PDF's, shows no heading.
+- **A long section title makes its line wrap.**
+- **The prompt and the eval's cache keys don't change:** the headings come from code, after the answer.
+
+**How it was verified.**
+- **Backend:** the headings in the sources' order with `None` for a packed chunk, the same list in the audit row, none when nothing passed (`test_pipeline.py`); both through `/query` and `/audit` on the test database (`test_api.py`).
+- **Dashboard:** both line helpers with and without a heading, a missing or non-text heading leaving the line as before (`format.test.js`); the numbered list with headings, and a heading holding markup staying text (`sources.test.js`).
+- **Raj's hand checks** (6 Dec, local), passed: the breach question's sources read "[1] retention_policy_v1.txt · Section 2. Breach Notification", "[2] gdpr_ch3.txt · Art. 33 GDPR" and so on, and the Audit page's new row shows each heading after its chunk id.
+
+## 6 Dec 2026 · Final ship: a daily limit on questions, uploads by reviewers only, and a note on the public audit log
+
+Not committed yet: built on 6 Dec for Raj's hand checks, to ship in the final ship's one merge per repo.
+
+**Context.**
+- **Every question spends the model's prepaid credits,** which P3.2b's run used up on 5 Dec, and the site's link may go public.
+- **Anyone with the link could upload into production.** An upload starts unapproved, but a stranger's document would turn up in the referrer's demo, BRONZE but there. Each upload also makes one extraction call, which for a long document costs many questions' worth.
+- **The audit log is public,** and keeps every question as it was asked.
+
+**Decision** (Raj, 6 Dec: the plan with the reviewer exemption and a default of 200, uploads by reviewers in place of an upload cap, and the Query page's line. After the build he confirmed two calls made in it: the count starts at 0 when it can't be read, and a wrong token on a question counts as a visitor's).
+- **At most `QUERIES_PER_DAY` questions a day** (UTC), 200 when it's unset, across all visitors.
+  - **Past it:** 429 with `Retry-After` until 00:00 UTC, before anything is embedded, read or sent to the model.
+  - **The setting:** parsed like `MAX_UPLOAD_CHUNKS`, so a value that isn't a positive whole number stops the app at import.
+- **A reviewer's question is counted, never refused.** The dashboard sends a signed-in reviewer's token with each question. A wrong token gets no 401 on `/query`: anyone may ask, so that question counts like anyone's.
+- **The count** is kept in memory, under a lock, since questions run in worker threads at once.
+  - **At startup** it's started from today's audit rows (`db.count_questions_since`), read after the documents, so a deploy or a wake-up doesn't hand out a fresh day.
+  - **If that read fails,** the count starts at 0, and the log says why.
+- **Uploads need a reviewer token.**
+  - **Without one:** 401 before the route runs, so nothing is stored or counted.
+  - **The hourly limit per address stays,** as a second guard, and the upload's log line names the reviewer.
+  - **On the dashboard:** signed out, the Documents page shows "Sign in as a reviewer to upload." in place of the form, and a 401 signs the reviewer out.
+- **The Query page says under the question box:** "Questions are recorded in the public audit log, so don't include confidential information."
+
+**Alternatives considered.**
+- **A count kept in memory only:** every sleep after 15 idle minutes, and every deploy, would reset it.
+- **A count query per question:** about 700 ms more per answer, across the Pacific.
+- **Refusing every question when the startup count can't be read:** the limit guards credits, not governance. Locking everyone out until the next restart is worse than allowing up to one more day's worth.
+- **A daily cap on uploads,** as planned: replaced by Raj's call, uploads by reviewers only, which also keeps strangers' documents out of the demo.
+- **A limit per address on questions:** an address on Render is best effort, since its handling of a visitor's own `X-Forwarded-For` is unconfirmed.
+- **Recording uploads in the governance history:** not built, and left until after the interview (Raj, 6 Dec). The server's log names the reviewer who uploaded; the history could record it as a follow-up.
+
+**Consequences and limitations.**
+- **A stranger can use up the day's questions,** and lock other visitors out until midnight UTC. Reviewers aren't affected, so a demo isn't.
+- **The count is approximate:**
+  - a question that failed before its audit row was written isn't counted after a restart;
+  - a deploy briefly runs two servers, each with its own count.
+
+  Both allow a few more questions, never fewer.
+- **Visitors can no longer try their own documents.**
+- **Nothing to set on Render:** 200 applies while `QUERIES_PER_DAY` is unset.
+
+**How it was verified.**
+- **Backend** (`test_api.py`, `test_db.py`):
+  - an upload with each kind of missing or wrong token gets 401, with nothing stored, counted or locked;
+  - with no reviewers configured, uploads are refused too;
+  - the dashboard's preflight for a question or an upload carrying a token;
+  - past the limit, 429 with its message, `Retry-After` and CORS headers, the question never reaching `answer_question`;
+  - a reviewer's question counted but answered, and a wrong token counted like anyone's;
+  - the count starting again after midnight UTC, and `Retry-After` at three times of day;
+  - startup's count from midnight UTC, and from 0 when it can't be read;
+  - the setting's parsing;
+  - an empty question not counted;
+  - the count query on the test database, counting only rows from the instant given.
+- **Dashboard:** lint clean, the tests pass and the build compiles. The pages aren't unit-tested, so the upload form and the note are Raj's hand checks.
+- **Raj's hand checks** (6 Dec, local), all passed:
+  - **The note** shows under the question box.
+  - **The limit,** with `QUERIES_PER_DAY=1`: signed out, refused with "today's questions are used up: the limit is 1 a day, and it resets at 00:00 UTC"; signed in, "xyzzy plugh" answered (no relevant source, 0.2 s); after a restart, signed out, still refused.
+  - **Uploads:** signed out, "Sign in as a reviewer to upload."; signed in, the form is back; `final_check.txt` uploaded and searchable, then retired.
