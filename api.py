@@ -26,8 +26,8 @@ from db import (DuplicateDocument, database_reachable, delete_document, document
 from extract import EXTRACTOR_VERSION
 from generate import new_client
 from ingest import chunk_document
-from pipeline import (ModelUnavailable, answer_question, chunk_rows, extract_and_store, index_document,
-                      index_documents, stored_embeddings)
+from pipeline import (ModelAccessDenied, ModelUnavailable, answer_question, chunk_rows, extract_and_store,
+                      index_document, index_documents, stored_embeddings)
 from retrieve import EMBEDDER, embed, new_index, onnx_settings, remove_from_index
 from upload import DEFAULT_DOC_TYPE, MAX_UPLOAD_BYTES, DocType, UploadRejected, prepare_upload
 
@@ -190,6 +190,22 @@ async def model_unavailable(request: Request, exc: ModelUnavailable) -> JSONResp
     """
     logger.warning(f"model unavailable: {exc}")
     return JSONResponse(status_code=503, content={"detail": "model unavailable, please retry"})
+
+
+MODEL_ACCESS_DENIED = "the model provider rejected this server's access, so retrying won't help until it's fixed"
+
+
+@app.exception_handler(ModelAccessDenied)
+async def model_access_denied(request: Request, exc: ModelAccessDenied) -> JSONResponse:
+    """The model provider rejected this server's access (Ship 3.1): a bad key, its billing (prepayment credits used up:
+    fixed in AI Studio's billing), its location or a permission. 502, not 503: a 503 says a retry may work, and here
+    none will until someone fixes the access. Logged in Google's words, without a traceback, since it isn't a bug.
+
+    Exception handlers run inside CORS, so the dashboard can read this reply too. No audit row: the model is asked
+    before the audit write, as for the 503.
+    """
+    logger.error(f"model access denied: {exc}")
+    return JSONResponse(status_code=502, content={"detail": MODEL_ACCESS_DENIED})
 
 
 class Query(BaseModel):

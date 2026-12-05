@@ -1,6 +1,7 @@
 """The question-answering pipeline, shared by the API and the evaluation; and from P2.2, storing a document's
 extracted obligations, shared by /upload and extract_all.py."""
 import logging
+import re
 import time
 from collections import Counter
 from collections.abc import Callable, Sequence
@@ -29,8 +30,17 @@ TOP_K = 5
 NO_SOURCE_ANSWER = "No sufficiently relevant source found."
 REFUSAL_ANSWER = "The sources found don't contain the answer to this question."
 # HTTP codes meaning the model's service is busy or failing right now, not that our request is wrong: the ones
-# google-genai itself retries on. Any other APIError (a bad request, a bad key) is a fault to fix, not an outage.
+# google-genai itself retries on. Any other APIError (a bad request) is a fault to fix, not an outage.
 MODEL_UNAVAILABLE_CODES = (408, 429, 500, 502, 503, 504)
+# From Ship 3.1: Google rejecting this server's access to the model, which no retry fixes until someone fixes the
+# access (access_denied): 401, 403 or 404 (credentials, permission, a model this key can't use), or 402 (billing: the
+# project's prepayment credits are used up, fixed in AI Studio's billing). Also a 429 saying so, as Google has been
+# reported to send it (any other 429 is the rate limit: busy, retried), a 400 FAILED_PRECONDITION (a location or
+# billing the API doesn't serve), and a 400 INVALID_ARGUMENT whose ErrorInfo reason is API_KEY_INVALID (a bad key,
+# checked with a made-up key on 5 Dec). Any other 400 stays a fault to fix: our request was wrong.
+ACCESS_DENIED_CODES = (401, 402, 403, 404)
+CREDITS_DEPLETED = "prepayment credits are depleted"
+KEY_LIKE = re.compile(r"AIza[0-9A-Za-z_\-]{20,}")  # Google API keys start "AIza": never logged, in case one is quoted
 
 GenerateFunction = Callable[[genai.Client, str, list[tuple[str, str]]], str]  # generate_answer's signature
 # The governance of a chunk whose document has no row in Postgres: nothing is known about it, so it counts as
@@ -42,14 +52,51 @@ class ModelUnavailable(Exception):
     """The model can't answer right now: its service is busy or failing, or it can't be reached. The API sends 503."""
 
 
+class ModelAccessDenied(Exception):
+    """The model provider rejected this server's access (Ship 3.1): a bad key, its billing (prepayment credits used up),
+    its location, or a permission. Retrying won't help until someone fixes it; the API sends 502. Its text is
+    "<code> <status> <message>", Google's own words with anything shaped like an API key replaced (described)."""
+
+
+def error_reasons(error: errors.APIError) -> set[str]:
+    """The reasons in an error's ErrorInfo entries (google.rpc.ErrorInfo, in the response the SDK keeps as `details`).
+    Read defensively: details missing or shaped differently give none, so the error falls through to the 500 path
+    rather than raising here."""
+    details = error.details
+    body = details.get("error") if isinstance(details, dict) else None
+    entries = body.get("details") if isinstance(body, dict) else None
+    if not isinstance(entries, list):
+        return set()
+    return {entry["reason"] for entry in entries
+            if isinstance(entry, dict) and isinstance(entry.get("reason"), str)
+            and str(entry.get("@type", "")).endswith("google.rpc.ErrorInfo")}
+
+
+def access_denied(error: errors.APIError) -> bool:
+    """Whether Google rejected this server's access, as against our request being wrong or the model being busy."""
+    if error.code in ACCESS_DENIED_CODES:
+        return True
+    if error.code == 429:
+        return CREDITS_DEPLETED in str(error.message).lower()
+    if error.code == 400:
+        return error.status == "FAILED_PRECONDITION" or (
+            error.status == "INVALID_ARGUMENT" and "API_KEY_INVALID" in error_reasons(error))
+    return False
+
+
+def described(error: errors.APIError) -> str:
+    """An error in Google's own words, "<code> <status> <message>", with anything shaped like an API key replaced."""
+    return KEY_LIKE.sub("[key]", f"{error.code} {error.status} {error.message}")
+
+
 def ms_since(start: float) -> int:
     """Whole milliseconds since `start`, a time.perf_counter() reading."""
     return round((time.perf_counter() - start) * 1000)
 
 
 def call_model[T](call: Callable[..., T], *args) -> T:
-    """The model's reply: call(*args). Its outages become ModelUnavailable; anything else, a bug included, propagates
-    as it is.
+    """The model's reply: call(*args). Its outages become ModelUnavailable; from Ship 3.1, Google rejecting this
+    server's access becomes ModelAccessDenied; anything else, a bug included, propagates as it is.
 
     answer_question passes generate_answer and its arguments; from P2.2, extract_and_store passes extract.call_extractor.
     T stands for whatever the call returns: an answer's text, or an extraction's whole response.
@@ -57,6 +104,10 @@ def call_model[T](call: Callable[..., T], *args) -> T:
     try:
         return call(*args)
     except errors.APIError as e:
+        if access_denied(e):
+            # from None: the SDK's own error text holds Google's whole response, which no log may print in case it
+            # quotes the key. described() keeps the code, status and message.
+            raise ModelAccessDenied(described(e)) from None
         if e.code in MODEL_UNAVAILABLE_CODES:
             raise ModelUnavailable(f"the model returned HTTP {e.code}") from e
         raise
@@ -124,7 +175,8 @@ def extraction_failed(document_id: int, filename: str) -> dict:
 
 def extract_and_store(client: genai.Client, document_id: int, filename: str, chunks: list[str],
                       retry_waits: Sequence[int] = ()) -> dict:
-    """Extract one document's obligations, check them, and store those that pass: {"status", "accepted", "rejected"}.
+    """Extract one document's obligations, check them, and store those that pass: {"status", "accepted", "rejected"},
+    and from Ship 3.1 "access_denied" (the reason) when the provider rejected this server's access.
 
     From P2.2, for /upload, which tries once because a visitor is waiting, and extract_all.py, which waits for a busy
     model (retry_waits). Never raises: a failure is logged and recorded as "failed", for extract_all.py, so an upload
@@ -137,6 +189,11 @@ def extract_and_store(client: genai.Client, document_id: int, filename: str, chu
         text, finish_reason = read_reply(response)
         accepted, rejected = verify_claims(claims_from_reply(text, finish_reason), chunks)
         stored = save_obligations(document_id, obligation_rows(filename, chunks, accepted), EXTRACTOR_VERSION)
+    except ModelAccessDenied as e:
+        # From Ship 3.1: the provider rejected this server's access. No traceback (it isn't a bug), and the reason goes
+        # back to extract_all.py, which stops: every other document would be refused the same way.
+        logger.warning(f"extracting the obligations of {filename!r} failed: model access denied: {e}")
+        return {**extraction_failed(document_id, filename), "access_denied": str(e)}
     except (ModelUnavailable, ExtractionFailed) as e:
         # Expected: the model was busy or out of reach, or its reply couldn't be used. No traceback needed.
         logger.warning(f"extracting the obligations of {filename!r} failed: {e}")

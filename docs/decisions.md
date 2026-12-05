@@ -2186,3 +2186,62 @@ Commits: `09c9046` (the pre-registration, frozen at 11:35 IST before any call), 
   - **Two notes, neither a citation error:**
     - three answers call Art. 33 GDPR "in-force policy" or "rules" without naming GDPR, a readability note for later;
     - #1 omits Art. 33(1)'s exception for a breach unlikely to result in a risk.
+
+## 5 Dec 2026 · Ship 3.1: the model provider rejecting the server's access is reported as such, and "review overdue"
+
+Commits: this one, and the dashboard's. No migration, no setting to change. No model calls: the tests stand in for Google with the SDK's own error responses.
+
+**Context.**
+- **Errors that no retry fixes showed as bugs.** A model error that retrying can't fix reached the 500 middleware, logged with a traceback as "internal error", as if our code had a bug. It happened twice:
+  - **Ship 3:** Render's Singapore region got "400 FAILED_PRECONDITION: User location is not supported".
+  - **5 Dec, at P3.2b's 103rd call:** `402 RESOURCE_EXHAUSTED`, "Your prepayment credits are depleted". The key is production's too, so the live site's answers failed until Raj topped the credits up.
+- **The SDK's own text for such an error holds Google's whole response,** so a quoted key would have reached the log.
+- **Raj's point about the answer warning:** it said "expired source: <file>", where the tier's reason, the card ("Approved, review overdue") and the answer all say the review is overdue. "Expired" suggests the policy no longer applies, the opposite.
+
+**Decision** (the proposal after Ship 3, items 1–4 and 6; Raj's additions, 5 Dec).
+- **`ModelAccessDenied`,** not a "refusal": that word already means the model declining to answer from the sources (`is_refusal`, the refusal metric, the BRONZE reason). Raj's call.
+- **`pipeline.access_denied` decides:**
+  - 401, 403, 404;
+  - 402 (billing);
+  - a 429 whose message says the prepayment credits are depleted, as developers have reported Google sending (any other 429 stays the rate limit, a retryable 503);
+  - a 400 `FAILED_PRECONDITION`;
+  - a 400 `INVALID_ARGUMENT` whose ErrorInfo reason is `API_KEY_INVALID`.
+- **The bad-key case was confirmed first** (Raj's condition): one request with a made-up key (no real key involved) returned exactly that ErrorInfo, and the SDK keeps it in `error.details`. It's read defensively (`error_reasons`): details missing or shaped differently give no reason, and such an error falls through to the 500 path rather than raising in the handler (Raj, 5 Dec). Any other `INVALID_ARGUMENT` stays a 500.
+- **`/query` answers 502:** "the model provider rejected this server's access, so retrying won't help until it's fixed". It's logged as "model access denied: <code> <status> <message>" without a traceback, and no audit row is written.
+  - **The error is raised `from None`,** and anything shaped like an API key in the message is replaced.
+- **Uploads still answer 200,** with the extraction marked `failed`. The dashboard's upload message then says the compliance check can't use the document until its obligations are extracted, the same for any cause.
+- **`extract_all.py` stops at the first such document,** says why, and leaves the rest for its next run. So does the eval's runner, which also no longer waits out retries on it.
+- **The warning says "review overdue: <file>".** Older audit rows keep the words they were written with.
+- **Every other user-facing "expired" for that state goes too** (Raj, 5 Dec):
+  - **The Documents page's badge** reads REVIEW OVERDUE.
+  - **The readme** says "review overdue since 2023", "the overdue policy" and "Review overdue downgrades to SILVER".
+  - **Unchanged:** the API's field keeps its name, `expired`, which only code reads, so an old and a new dashboard read the same reply. So do `govern.is_expired`, the frozen v1 questions' notes and the historical records.
+
+**Alternatives considered.**
+- **503 for these too:** a 503 promises that a retry may work, and here none will until someone acts.
+- **Telling a bad key apart by its message text:** Google's ErrorInfo reason is the stable signal, and the message's wording can change.
+- **Adding the model's state to `/health`** (item 5 of the proposal): left out. The dashboard's wake logic polls `/health`, and a model problem must never look like a sleeping server.
+- **Renaming the API's `expired` field to match:** a dashboard and backend deployed at different moments would then disagree. Code reads it; people see only the badge.
+
+**Consequences and limitations.**
+- **The live site will say what's wrong** the next time the credits run out or the key is refused: a 502 with a plain sentence, in place of "internal error". The fix for used-up credits is AI Studio's billing.
+- **A refusal can't be produced on purpose** without breaking production's key or region. The tests carry these paths, through the real SDK, on Google's own error shapes.
+- **The eval runner's stop isn't unit-tested.** Importing it points the process at the eval database, so it's checked by reading: three lines.
+- **The wording change reaches the answers' warnings and the audit rows from now on.** Nothing stored is rewritten.
+
+**How it was verified.**
+- **Backend pytest:** 704 passed (27 new). The new tests cover:
+  - each access-denied case (400 `FAILED_PRECONDITION`, the bad key's real ErrorInfo, 401, 402, 403, 404, and the credits 429) raising `ModelAccessDenied` in Google's words, with no cause attached and no audit row;
+  - a rate-limit 429 staying `ModelUnavailable`;
+  - a quoted key replaced;
+  - `error_reasons` on eight odd shapes, never raising, and on the real one;
+  - an `INVALID_ARGUMENT` without a readable reason staying Google's own error;
+  - the 502 with CORS headers, its log line and no traceback;
+  - a refused extraction marked failed with its reason, never retried, logged without a traceback, and its upload still 200;
+  - `extract_all.py` stopping after one document;
+  - "review overdue: X" in the warnings.
+- **Dashboard:** lint clean, `npm test` 86 passed (one new: the upload note), and the build passes.
+- **Raj's hand checks** (5 Dec, local), all passed:
+  - **A,** with a made-up key set in the shell: the 502 sentence on the page, "model access denied: 400 INVALID_ARGUMENT API key not valid…" in the log without a traceback, and no audit row.
+  - **B,** an upload with the same key: 200 and stored, the extraction's warning in the log without a traceback, and "Extraction failed: extract_all.py can try again." under its Obligations. Then retired.
+  - **C,** with the real key: SILVER, "review overdue: retention_policy_v1.txt", and a short answer citing [2] for Art. 33 and [1] for the retention policy, matching the numbered list. REVIEW OVERDUE on the Documents page.

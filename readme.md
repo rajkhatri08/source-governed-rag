@@ -22,12 +22,12 @@ The system indexes three documents: GDPR Chapter 3, an internal data retention p
 | Source | Deadline | Governance status |
 |---|---|---|
 | GDPR Art. 33 | 72 hours | Approved, current |
-| Data Retention Policy v1.0 | 30 days | Approved, **expired 2023** |
+| Data Retention Policy v1.0 | 30 days | Approved, **review overdue since 2023** |
 | Draft AI Usage Policy v0.3 | 24 hours | **Never approved** |
 
-Asked "how long do we have to report a data breach", vector search ranks the **expired policy first** — distance 0.673 for its breach-notification section, against 0.837 for the paragraph of the current GDPR article that sets the 72-hour deadline. These distances come from the structure-aware chunker, which splits each document into its sections and paragraphs (see [Chunking](#chunking-measured-not-assumed)). An ungoverned system would present its 30-day figure as the closest match, which would put an organisation in breach of the regulation it was trying to comply with.
+Asked "how long do we have to report a data breach", vector search ranks the **overdue policy first** — distance 0.673 for its breach-notification section, against 0.837 for the paragraph of the current GDPR article that sets the 72-hour deadline. These distances come from the structure-aware chunker, which splits each document into its sections and paragraphs (see [Chunking](#chunking-measured-not-assumed)). An ungoverned system would present its 30-day figure as the closest match, which would put an organisation in breach of the regulation it was trying to comply with.
 
-The governance layer catches this. The answer is returned, the conflict is surfaced, the expired source is named, and the response is downgraded to SILVER.
+The governance layer catches this. The answer is returned, the conflict is surfaced, the policy whose review is overdue is named, and the response is downgraded to SILVER.
 
 ---
 
@@ -132,7 +132,7 @@ When more than one source is past review, or has no valid review date, the reaso
 
 The concrete case: the question *"how quickly must AI-related data requests be answered"* retrieves the draft AI policy at **distance 0.720 — the best match in the entire evaluation set**. It is still classified BRONZE, because the document was never approved.
 
-**Expired downgrades to SILVER, unapproved to BRONZE.** This is a deliberate distinction. An expired document was approved once and may still be broadly correct; it needs review, not rejection. An unapproved draft never carried authority at all.
+**Review overdue downgrades to SILVER, unapproved to BRONZE.** This is a deliberate distinction. A document past its review date was approved once and may still be broadly correct; it needs review, not rejection. An unapproved draft never carried authority at all.
 
 **The rules read governance from Postgres, for every question.** The vector index records only which document and which chunk each vector belongs to. After the relevance filter, one query reads the approval, retirement and review date of the documents the remaining chunks come from; that state decides the warnings and the tier, and the audit row records it beside each chunk. An approval or a revocation therefore counts from the next question, with no restart. A copy of the governance state inside the index would be a second copy that can drift from the first, and a stale copy fails open: a revoked document keeps its old approval. The read costs one database round trip per question: a median of 2 ms against a local Postgres, measured on the 48 evaluation questions, and 5–8 ms on the live server (30 Nov). It measured about 100 ms there before Ship 2.2, but that was the server waiting for its share of CPU, not the read itself.
 
@@ -437,7 +437,14 @@ Errors, each with a plain message in `detail`:
 - `422` on an upload with no extractable text, a password-protected or unreadable PDF, or a .txt that isn't UTF-8, and on a type change to anything but the two types
 - `429` on an 11th upload from one address within an hour, with `Retry-After`
 - `500` if indexing an upload or a reinstated document fails (nothing is saved or changed), and `{"detail": "internal error"}` for any other unexpected failure on any route, a database that can't be read included; the details go to the server log, never to the client
-- `503` when the model is unavailable (Gemini answers 408, 429, 500, 502, 503 or 504, times out after a minute, or can't be reached), or while another document is being indexed (an upload or a reinstate)
+- `502` when the model provider rejects this server's access, so retrying won't help until someone fixes it: `{"detail": "the model provider rejected this server's access, so retrying won't help until it's fixed"}`. Google's code, status and message go to the server log, without a traceback and never with a key. The cases:
+  - **Billing:** a 402, or a 429 saying "prepayment credits are depleted". The API key's project has used up its prepaid credits, and they're topped up in **AI Studio's billing** (ai.studio/projects). It happened on 5 Dec, and the live site's answers failed with "internal error" until the credits were topped up.
+  - **A bad key:** a 400 `INVALID_ARGUMENT` whose reason is `API_KEY_INVALID`.
+  - **A location or billing block:** a 400 `FAILED_PRECONDITION`, as the Singapore region got at Ship 3.
+  - **A permission or a model this key can't use:** a 401, 403 or 404.
+
+  An upload whose extraction meets one of these still succeeds, marked `extraction_status: failed`, and the dashboard says the compliance check can't use the document yet. `extract_all.py` stops at the first, says why, and leaves the other documents for its next run.
+- `503` when the model is unavailable (Gemini answers 408, 429, 500, 502, 503 or 504, times out after a minute, or can't be reached), or while another document is being indexed (an upload or a reinstate). Any other 429 is the rate limit: busy, so worth a retry
 
 Every error response, the 500s included, carries the CORS headers, so the dashboard can show it. CORS allows three origins, each by name: the dashboard's two Vercel addresses and `http://localhost:3000`. A pattern for `*.vercel.app` would let anyone's Vercel project call the API from its visitors' browsers.
 

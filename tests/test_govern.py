@@ -117,12 +117,12 @@ def test_of_two_review_date_problems_the_source_retrieved_first_gives_the_reason
 
 
 def test_a_source_with_several_chunks_gets_each_warning_once():
-    assert source_warnings([RETENTION, RETENTION, RETENTION], TODAY) == ["expired source: retention_policy_v1.txt"]
+    assert source_warnings([RETENTION, RETENTION, RETENTION], TODAY) == ["review overdue: retention_policy_v1.txt"]
 
 
 def test_warnings_keep_the_order_in_which_their_sources_were_retrieved():
     assert source_warnings([DRAFT, RETENTION, DRAFT, GDPR], TODAY) == [
-        "unapproved source: draft_ai_policy.txt", "expired source: retention_policy_v1.txt"]
+        "unapproved source: draft_ai_policy.txt", "review overdue: retention_policy_v1.txt"]
 
 
 def test_unknown_approval_and_an_unreadable_review_date_both_warn():

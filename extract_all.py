@@ -10,6 +10,10 @@ extraction failed, and those extracted by another extractor version. Each docume
 (pipeline.extract_and_store), not the whole run as in backfill_vectors.py: a model call takes seconds, and a busy model
 is waited for up to about 4 minutes, so a failure halfway keeps the documents already done. Idempotent: a second run
 finds nothing to do and calls nothing.
+
+From Ship 3.1 it stops at the first document whose extraction the model provider refused access for (a bad key, its
+billing, its location): every other one would be refused the same way. That document is marked failed, the rest are
+left as they were, and it says why and exits 1. A run after the access is fixed picks them all up.
 """
 import argparse
 import logging
@@ -27,10 +31,10 @@ from pipeline import extract_and_store
 RETRY_WAITS = [15, 30, 60, 120]
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Extract the obligations of the documents not yet extracted.")
     parser.add_argument("--dry-run", action="store_true", help="list the documents; call nothing, change nothing")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     # The extraction's own log lines: each rejected claim's reason, and each document's counts, seconds and tokens
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
@@ -52,6 +56,10 @@ def main() -> None:
         failed += result["status"] == "failed"
         print(f"  {result['status']:6} {document['filename']}: {result['accepted']} obligations kept, "
               f"{result['rejected']} rejected")
+        if result.get("access_denied"):
+            raise SystemExit(f"stopped: model access denied ({result['access_denied']}). Every other document would "
+                             "be refused the same way, so they were left as they were. Fix the access (for used-up "
+                             "prepayment credits, AI Studio's billing), then run this again")
     print(f"{len(documents) - failed} of {len(documents)} documents extracted with extractor version "
           f"{EXTRACTOR_VERSION}")
     if failed:

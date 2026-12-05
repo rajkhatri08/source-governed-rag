@@ -2,6 +2,7 @@ import json
 import logging
 import re
 from datetime import date
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -136,8 +137,8 @@ def test_a_source_with_several_passing_chunks_is_warned_about_once(logged):
                                  for text, chunk_id, meta in zip(RETENTION_TEXTS, RETENTION_IDS, RETENTION_METAS)])
     result = pipeline.answer_question("What does the retention policy say?", collection, None, today=TODAY,
                                       generate=answers("Records are kept for 6 years."))
-    assert result["warnings"] == ["expired source: retention_policy_v1.txt"]
-    assert logged[0]["warnings"] == ["expired source: retention_policy_v1.txt"]
+    assert result["warnings"] == ["review overdue: retention_policy_v1.txt"]
+    assert logged[0]["warnings"] == ["review overdue: retention_policy_v1.txt"]
 
 
 def test_governance_is_read_once_per_question_for_the_documents_of_the_passing_chunks_only(logged, documents):
@@ -511,14 +512,88 @@ def test_a_timeout_a_lost_connection_or_an_overloaded_model_is_model_unavailable
 
 
 def test_a_rejected_request_is_a_fault_to_fix_not_an_outage(logged):
+    """Our own request wrong: a 400 INVALID_ARGUMENT that isn't about the key. It propagates, so the API answers 500."""
     def rejected(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(400, json={"error": {"code": 400, "message": "API key not valid",
+        return httpx.Response(400, json={"error": {"code": 400, "message": "Invalid JSON payload received.",
                                                    "status": "INVALID_ARGUMENT"}})
 
     with pytest.raises(errors.APIError) as raised:
         ask_breach_question(fake_gemini(rejected))
     assert raised.value.code == 400
     assert logged == []
+
+
+# From Ship 3.1: Google rejecting this server's access (pipeline.access_denied)
+def google_error(code: int, status: str, message: str, details: list | None = None):
+    """A stand-in for Gemini that answers every request with this error, as Google writes one."""
+    body = {"error": {"code": code, "message": message, "status": status}}
+    if details is not None:
+        body["error"]["details"] = details
+    return lambda request: httpx.Response(code, json=body)
+
+
+# What Google sent for a made-up key on 5 Dec (no real key involved), as the SDK received it
+API_KEY_INVALID = [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "API_KEY_INVALID",
+                    "domain": "googleapis.com", "metadata": {"service": "generativelanguage.googleapis.com"}},
+                   {"@type": "type.googleapis.com/google.rpc.LocalizedMessage", "locale": "en-US",
+                    "message": "API key not valid. Please pass a valid API key."}]
+CREDITS = ("Your prepayment credits are depleted. Please go to AI Studio at https://ai.studio/projects to manage your "
+           "project and billing.")
+
+
+@pytest.mark.parametrize("code, status, message, details", [
+    (400, "FAILED_PRECONDITION", "User location is not supported for the API use.", None),  # Ship 3, Singapore
+    (400, "INVALID_ARGUMENT", "API key not valid. Please pass a valid API key.", API_KEY_INVALID),
+    (401, "UNAUTHENTICATED", "Request had invalid authentication credentials.", None),
+    (402, "RESOURCE_EXHAUSTED", CREDITS, None),  # P3.2b's 103rd call, 5 Dec
+    (403, "PERMISSION_DENIED", "Permission denied on resource project.", None),
+    (404, "NOT_FOUND", "models/gemini-x is not found for API version v1beta.", None),
+    (429, "RESOURCE_EXHAUSTED", CREDITS, None),  # used-up credits sent as a 429, as developers have reported
+])
+def test_google_rejecting_this_servers_access_is_model_access_denied_in_its_own_words(logged, code, status, message,
+                                                                                      details):
+    with pytest.raises(pipeline.ModelAccessDenied) as raised:
+        ask_breach_question(fake_gemini(google_error(code, status, message, details)))
+    assert str(raised.value) == f"{code} {status} {message}"
+    assert raised.value.__cause__ is None  # the SDK's own text, Google's whole response, stays out of any traceback
+    assert logged == []  # no audit row: the model is asked before the audit write
+
+
+def test_a_429_that_is_the_rate_limit_stays_a_busy_model():
+    rate_limited = google_error(429, "RESOURCE_EXHAUSTED", "Resource has been exhausted (e.g. check quota).")
+    with pytest.raises(pipeline.ModelUnavailable):
+        ask_breach_question(fake_gemini(rate_limited))
+
+
+def test_a_key_quoted_in_googles_message_never_reaches_the_error(logged):
+    key = "AIza" + "Q" * 35  # made up
+    with pytest.raises(pipeline.ModelAccessDenied) as raised:
+        ask_breach_question(fake_gemini(google_error(403, "PERMISSION_DENIED",
+                                                     f"Consumer 'api_key:{key}' has been suspended.")))
+    assert key not in str(raised.value)
+    assert str(raised.value) == "403 PERMISSION_DENIED Consumer 'api_key:[key]' has been suspended."
+
+
+@pytest.mark.parametrize("details", [
+    None, "not JSON", [], {"error": "text"}, {"error": {"details": "text"}}, {"error": {"details": ["text"]}},
+    {"error": {"details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": 5}]}},
+    {"error": {"details": [{"reason": "API_KEY_INVALID"}]}},  # no @type: not an ErrorInfo
+])
+def test_reasons_read_from_details_of_another_shape_are_none_and_never_raise(details):
+    assert pipeline.error_reasons(SimpleNamespace(details=details)) == set()
+
+
+def test_the_reason_is_read_from_googles_error_info():
+    assert pipeline.error_reasons(SimpleNamespace(details={"error": {"details": API_KEY_INVALID}})) == {
+        "API_KEY_INVALID"}
+
+
+@pytest.mark.parametrize("details", [None, "not a list", [{"@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                                                           "reason": 7}]])
+def test_an_invalid_argument_without_a_readable_key_reason_falls_through_to_the_500_path(logged, details):
+    with pytest.raises(errors.APIError) as raised:
+        ask_breach_question(fake_gemini(google_error(400, "INVALID_ARGUMENT", "API key not valid", details)))
+    assert raised.value.code == 400
 
 
 def test_a_reply_without_text_is_a_refusal_never_an_empty_answer(logged):
@@ -722,12 +797,12 @@ def cut_off(request: httpx.Request) -> httpx.Response:
     return reply_with_claims([KEPT], finish_reason="MAX_TOKENS")
 
 
-def bad_key(request: httpx.Request) -> httpx.Response:
-    return httpx.Response(400, json={"error": {"code": 400, "message": "API key not valid",
+def bad_request(request: httpx.Request) -> httpx.Response:
+    return httpx.Response(400, json={"error": {"code": 400, "message": "Invalid JSON payload received.",
                                                "status": "INVALID_ARGUMENT"}})
 
 
-@pytest.mark.parametrize("respond", [times_out, cannot_connect, overloaded, not_json, cut_off, bad_key])
+@pytest.mark.parametrize("respond", [times_out, cannot_connect, overloaded, not_json, cut_off, bad_request])
 def test_a_failed_extraction_is_recorded_as_failed_and_never_raises(extractions, respond):
     result = pipeline.extract_and_store(fake_gemini(respond), 41, "policy.txt", POLICY)
     assert result == {"status": "failed", "accepted": 0, "rejected": 0}
@@ -766,11 +841,31 @@ def test_a_busy_model_is_retried_after_each_wait_and_nothing_else_is(extractions
 
     def rejected(request: httpx.Request) -> httpx.Response:
         calls.append(request)
-        return bad_key(request)
+        return bad_request(request)
 
     client = fake_gemini(rejected)
     assert pipeline.extract_and_store(client, 41, "policy.txt", POLICY, retry_waits=[15, 30])["status"] == "failed"
     assert len(calls) == 1  # a rejected request is a fault to fix: waiting wouldn't help
+
+
+def test_an_extraction_refused_access_is_failed_with_its_reason_never_retried_and_logged_without_a_traceback(
+        extractions, monkeypatch, caplog):
+    """From Ship 3.1: the reason goes back to extract_all.py, which stops. The upload still answers 200."""
+    waits, calls = [], []
+    monkeypatch.setattr(pipeline.time, "sleep", waits.append)
+
+    def denied(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return google_error(402, "RESOURCE_EXHAUSTED", CREDITS)(request)
+
+    with caplog.at_level(logging.WARNING):
+        result = pipeline.extract_and_store(fake_gemini(denied), 41, "policy.txt", POLICY, retry_waits=[15, 30])
+    assert result == {"status": "failed", "accepted": 0, "rejected": 0,
+                      "access_denied": f"402 RESOURCE_EXHAUSTED {CREDITS}"}
+    assert (extractions.failed, extractions.saved) == ([41], [])
+    assert (len(calls), waits) == (1, [])  # no wait fixes it
+    assert "model access denied: 402 RESOURCE_EXHAUSTED Your prepayment credits are depleted." in caplog.text
+    assert "Traceback" not in caplog.text
 
 
 def test_an_upload_tries_once_and_gives_up_on_a_busy_model(extractions, monkeypatch):

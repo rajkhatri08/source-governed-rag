@@ -29,7 +29,8 @@ from retrieve import new_index, search
 EVAL_HOST = use_eval_database()  # before the two imports below: db.py reads DATABASE_URL on import
 
 from db import read_documents_to_extract, read_documents_to_index  # noqa: E402
-from pipeline import TOP_K, ModelUnavailable, answer_question, index_documents, ms_since  # noqa: E402
+from pipeline import (TOP_K, ModelAccessDenied, ModelUnavailable, access_denied, answer_question,  # noqa: E402
+                      index_documents, ms_since)
 
 EVAL_TODAY = date(2026, 11, 18)  # fixed, so results don't change by themselves when a review date passes
 PAUSE_SECONDS = 2  # between model calls (paid tier)
@@ -42,7 +43,8 @@ QUESTIONS_FILE = Path("evals/questions_v2.py")
 
 def call_with_retry(client: genai.Client, prompt: str) -> tuple[str, dict, int]:
     """Send the prompt; on a 429 or 503, or from P3.2 a timeout or a lost connection, wait (15, 30, 60, 120 s) and try
-    again, then give up. Returns the reply's text, its token counts (extract.token_counts) and the attempts it took."""
+    again, then give up. Returns the reply's text, its token counts (extract.token_counts) and the attempts it took.
+    From Ship 3.1, an error rejecting this server's access isn't retried, even as a 429: no wait fixes it."""
     attempt = 0
     while True:
         try:
@@ -50,7 +52,11 @@ def call_with_retry(client: genai.Client, prompt: str) -> tuple[str, dict, int]:
             return reply_text(response), token_counts(response), attempt + 1
         except (errors.APIError, httpx.TransportError) as e:
             lost = isinstance(e, httpx.TransportError)  # no reply at all: at P3.1, the Mac asleep, probably
-            if not (lost or e.code in RETRY_CODES) or attempt == len(RETRY_WAITS):
+            if lost:
+                retryable = True
+            else:
+                retryable = e.code in RETRY_CODES and not access_denied(e)
+            if not retryable or attempt == len(RETRY_WAITS):
                 raise
             print(f"    model call failed ({type(e).__name__ if lost else e.code}); "
                   f"retrying in {RETRY_WAITS[attempt]} s")
@@ -140,6 +146,12 @@ def run_question(question: dict, collection, client, generate) -> dict:
     error = None
     try:
         result = answer_question(question["question"], collection, client, today=EVAL_TODAY, generate=generate)
+    except ModelAccessDenied as e:
+        # From Ship 3.1: a run against a provider that refuses this server's access measures nothing, so it stops,
+        # saying why. Every answer given so far is in the cache.
+        raise SystemExit(f"stopped at {question['id']}: model access denied ({e}). Fix the access (for used-up "
+                         "prepayment credits, AI Studio's billing), then run again: answers already given come "
+                         "from the cache (evals/run_ab.py: --complete)") from None
     except ModelUnavailable as e:
         # The model's own outage, after any retries. Anything else, a bug included, isn't ModelUnavailable and
         # stops the run. A timeout or a lost connection has no HTTP code.

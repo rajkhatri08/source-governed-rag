@@ -17,7 +17,7 @@ from extract import EXTRACTOR_VERSION
 from fakes import FakeCollection, fake_gemini, reply_with, reply_with_claims
 from ingest import chunk_document
 from pdf_samples import blank_pdf, encrypted_pdf, numbered_sections
-from pipeline import ModelUnavailable, chunk_ids_and_metadata
+from pipeline import ModelAccessDenied, ModelUnavailable, chunk_ids_and_metadata
 from retrieve import EMBEDDING_MODEL, content_hash, make_chunk_id, new_index
 from upload import MAX_CHUNKS, MAX_PAGES, MAX_UPLOAD_BYTES
 
@@ -153,6 +153,19 @@ def test_an_upload_whose_extraction_failed_still_succeeds_and_says_so(client, mo
     assert response.status_code == 200
     assert (response.json()["extraction_status"], response.json()["obligations"]) == ("failed", 0)
     assert "policy.txt" in app_state.indexed_documents  # searchable all the same
+
+
+def test_an_upload_whose_extraction_was_refused_access_still_succeeds_and_says_failed(client, monkeypatch, app_state):
+    """From Ship 3.1: the provider rejecting the server's access fails the extraction, never the upload."""
+    monkeypatch.setattr(api, "insert_document", lambda **row: 41)
+    monkeypatch.setattr(api, "index_document", lambda collection, filename, chunks, embeddings: None)
+    monkeypatch.setattr(api, "extract_and_store", lambda client, document_id, filename, chunks: {
+        "status": "failed", "accepted": 0, "rejected": 0,
+        "access_denied": "402 RESOURCE_EXHAUSTED Your prepayment credits are depleted."})
+    response = upload(client, "policy.txt", b"Section 1. Scope")
+    assert response.status_code == 200
+    assert response.json()["extraction_status"] == "failed"
+    assert "access_denied" not in response.json()  # the reason is the log's and extract_all.py's, not a visitor's
 
 
 def test_an_upload_logs_its_size_then_its_chunks_seconds_and_peak_memory(client, monkeypatch, caplog):
@@ -402,6 +415,24 @@ def test_a_model_outage_is_503_and_the_dashboard_can_read_it(client, monkeypatch
     assert response.status_code == 503
     assert response.json() == {"detail": "model unavailable, please retry"}
     assert response.headers["access-control-allow-origin"] == DASHBOARD
+
+
+def test_the_model_provider_rejecting_access_is_a_502_logged_in_its_words_without_a_traceback(client, monkeypatch,
+                                                                                              caplog):
+    """From Ship 3.1: retrying won't help, so not a 503. The dashboard shows the detail as written, never resends."""
+    def denied(question, collection, client):
+        raise ModelAccessDenied("402 RESOURCE_EXHAUSTED Your prepayment credits are depleted.")
+
+    monkeypatch.setattr(api, "answer_question", denied)
+    with caplog.at_level(logging.INFO):
+        response = client.post("/query", json={"question": "How fast must a breach be reported?"},
+                               headers={"Origin": DASHBOARD})
+    assert response.status_code == 502
+    assert response.json() == {"detail": "the model provider rejected this server's access, so retrying won't help "
+                                         "until it's fixed"}
+    assert response.headers["access-control-allow-origin"] == DASHBOARD
+    assert "model access denied: 402 RESOURCE_EXHAUSTED Your prepayment credits are depleted." in caplog.text
+    assert "Traceback" not in caplog.text
 
 
 def raise_a_bug(*args, **kwargs):

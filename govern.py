@@ -49,6 +49,10 @@ def source_warnings(chunks: list[dict], today: date | None = None) -> list[str]:
     Each chunk carries its document's `source`, `approved` and `review_date` (pipeline.governed_chunks), and from
     P3.1 its `injection_flags`: a flagged source gets a warning, approved or not, since approval doesn't change its text
     (Raj's call, 4 Dec). The flags never change the tier.
+
+    From Ship 3.1 a source past its review date is "review overdue", as the tier's reason, the compliance card and the
+    prompt's status say: it is still current policy. Until then the warning said "expired source", which suggested the
+    opposite; audit rows written before keep the words they were written with.
     """
     warnings = []
     for chunk in chunks:
@@ -56,7 +60,7 @@ def source_warnings(chunks: list[dict], today: date | None = None) -> list[str]:
         if parse_review_date(review_date) is None:
             warnings.append("no valid review date: " + chunk["source"])
         elif is_expired(review_date, today):
-            warnings.append("expired source: " + chunk["source"])
+            warnings.append("review overdue: " + chunk["source"])
         if not is_approved(chunk):
             warnings.append("unapproved source: " + chunk["source"])
         if chunk.get("injection_flags"):  # None (never scanned) or [] gives none

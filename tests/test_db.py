@@ -331,14 +331,14 @@ def test_the_audit_log_reads_back_newest_first_in_utc_with_no_distance_when_noth
                 "policies": [{"source": "policy.txt", "verdict": "no_floor"}]}
     db.log_query_db("How fast must a breach be reported?", answer="Within 72 hours.", tier="SILVER",
                     reason="source past review date: policy.txt", chunks=[chunk],
-                    warnings=["expired source: policy.txt"], conflicts=[conflict])
+                    warnings=["review overdue: policy.txt"], conflicts=[conflict])
     db.log_query_db("Who is our DPO?", answer="No sufficiently relevant source found.", tier="BRONZE",
                     reason="no relevant source in the corpus", chunks=[], warnings=[], conflicts=[])
     newest, older = db.read_log_db()
     assert (newest["question"], newest["top_distance"], newest["chunks"], newest["conflicts"]) == (
         "Who is our DPO?", None, [], [])
     assert (older["top_distance"], older["chunks"], older["warnings"], older["conflicts"]) == (
-        0.785, [chunk], ["expired source: policy.txt"], [conflict])
+        0.785, [chunk], ["review overdue: policy.txt"], [conflict])
     assert older["timestamp"].endswith("+00:00")
 
 
