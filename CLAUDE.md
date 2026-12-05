@@ -496,6 +496,17 @@ python -m evals.chunking_comparison --label <name>    # four chunkers, retrieval
     - **the breach answer with the addendum, 10.6 s,** is inside the injection group's range (median 8.2 s, p95 11.5 s).
 
     The A/B's times were local, India to Gemini, so they compare with Oregon's only roughly. P3.2 rejected Ship 4's hypothesis that length set the time: a call's time follows its thinking tokens.
+- State on 6 Dec, after the final ship: production runs backend `ff48cad` and dashboard `ec94047`. That is the headings in the numbered sources, the daily limit on questions, uploads by reviewers only, the Query page's note and the README rewrite. Raj merged both `main`s by fast-forward, the dashboard first (`433c6a0` → `ec94047`), then the backend (`891dd23` → `ff48cad`).
+  - **Neon and Render's settings:** untouched. No migration, and `QUERIES_PER_DAY` is unset, so the limit is 200.
+  - **Render** deployed `ff48cad` at 02:29 IST.
+    - **Startup:** "6 questions asked today (UTC), of at most 200". 02:29 IST is 20:59 UTC on 5 Dec, so the count is 5 Dec's, Ship 5's live questions included.
+    - The index ready in 10.8 s, 4 documents, 27 chunks, 0 failed, no re-embedding, a peak of 342 MB; `/health` ok.
+  - **Live checks, all passed:**
+    - the Query page's note under the question box;
+    - the breach answer's sources with their headings, and the same in its Audit row;
+    - signed out, "Sign in as a reviewer to upload." on the Documents page; signed in, the form;
+    - on GitHub, both Mermaid diagrams render, the live link opens the dashboard, and the contents links work.
+  - **Moved:** the full timed demo script, to Monday's (7 Dec) fresh-eyes run-through, before the handover note.
 
 ## Evaluation
 
